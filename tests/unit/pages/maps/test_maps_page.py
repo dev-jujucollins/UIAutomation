@@ -375,8 +375,8 @@ def test_navigation_cleanup_registered_before_recenter_fails() -> None:
     page.end_navigation.assert_called_once()
 
 
-def test_maps_uses_a_short_idle_wait_and_restores_it_last() -> None:
-    """Maps keeps animating; the shorter idle wait must outlast every cleanup tap."""
+def test_maps_turns_off_idle_waits_and_restores_them_last() -> None:
+    """Maps keeps animating; idle checks stay off until after every cleanup tap."""
     request, driver, launcher = MagicMock(), MagicMock(), MagicMock()
     request.getfixturevalue.side_effect = [driver, launcher]
     driver.capabilities = {"udid": "test-simulator"}
@@ -388,9 +388,7 @@ def test_maps_uses_a_short_idle_wait_and_restores_it_last() -> None:
         patch.object(pytest_plugin.MapsPage, "close_to_home") as close_to_home,
     ):
         next(pytest_plugin.maps_home.__wrapped__(request, True))
-        assert driver.update_settings.call_args_list == [
-            call({"waitForIdleTimeout": pytest_plugin.MAPS_IDLE_TIMEOUT})
-        ]
+        assert driver.update_settings.call_args_list == [call({"waitForIdleTimeout": 0.0})]
         for finalizer in reversed(request.addfinalizer.call_args_list):
             finalizer.args[0]()
     close_to_home.assert_called_once()
