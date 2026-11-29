@@ -410,3 +410,77 @@ def test_idle_wait_is_restored_when_maps_fails_to_launch() -> None:
     assert driver.update_settings.call_args_list[-1] == call(
         {"waitForIdleTimeout": pytest_plugin.DEFAULT_IDLE_TIMEOUT}
     )
+
+
+def _stuck_eta_sheet(page: MapsPage, open_calls: int) -> dict[str, MagicMock]:
+    """Show the ETA sheet for ``open_calls`` lookups of its heading, then close it."""
+    controls = {name: MagicMock(name=name) for name in ("Not Now", "Enable Notifications")}
+    controls["Not Now"].rect = {"x": 38, "y": 784, "width": 326, "height": 52}
+    remaining = {"heading": open_calls}
+
+    def visible(locator):
+        name = locator[1]
+        if name == "Get Notified When Friends Share Their ETAs":
+            remaining["heading"] -= 1
+            return MagicMock() if remaining["heading"] >= 0 else None
+        return controls.get(name)
+
+    page._visible = MagicMock(side_effect=visible)
+    return controls
+
+
+def test_stuck_eta_sheet_escalates_through_other_ways_out(caplog) -> None:
+    page = MapsPage(MagicMock())
+    with patch("uiautomation.pages.maps.maps_page.answer_system_prompt", return_value=False):
+        controls = _stuck_eta_sheet(page, open_calls=7)
+        for _ in range(7):
+            assert page.dismiss_known_onboarding()
+        # Its own button twice, then a swipe, a tap by position, and Enable Notifications.
+        assert controls["Not Now"].click.call_count == 2
+        assert page.driver.execute_script.call_args_list == [
+            call("mobile: swipe", {"direction": "down"}),
+            call("mobile: tap", {"x": 201.0, "y": 810.0}),
+        ]
+        controls["Enable Notifications"].click.assert_called_once()
+        # The sheet closes on the next call; the step that worked is reported.
+        assert not page.dismiss_known_onboarding()
+    assert "closed after: Enable Notifications, then decline" in caplog.text
+
+
+def test_sheet_that_closes_after_one_tap_never_escalates(caplog) -> None:
+    page = MapsPage(MagicMock())
+    with patch("uiautomation.pages.maps.maps_page.answer_system_prompt", return_value=False):
+        controls = _stuck_eta_sheet(page, open_calls=1)
+        assert page.dismiss_known_onboarding()
+        assert not page.dismiss_known_onboarding()
+    controls["Not Now"].click.assert_called_once()
+    page.driver.execute_script.assert_not_called()
+    assert caplog.text == ""
+
+
+def test_sheet_that_never_closes_fails_with_what_was_tried() -> None:
+    page = MapsPage(MagicMock())
+    with patch("uiautomation.pages.maps.maps_page.answer_system_prompt", return_value=False):
+        _stuck_eta_sheet(page, open_calls=100)
+        for _ in range(9):
+            assert page.dismiss_known_onboarding()
+        with pytest.raises(AssertionError, match="stayed open after 9 attempts: tap its button"):
+            page.dismiss_known_onboarding()
+
+
+def test_route_options_tip_waits_instead_of_tapping_enable_notifications() -> None:
+    page = MapsPage(MagicMock())
+    close = MagicMock()
+    enable = MagicMock()
+    page._visible = MagicMock(
+        side_effect=lambda locator: {
+            "Choose Your Route Options": MagicMock(),
+            "xmark.circle.fill": close,
+            "Enable Notifications": enable,
+        }.get(locator[1])
+    )
+    with patch("uiautomation.pages.maps.maps_page.answer_system_prompt", return_value=False):
+        for _ in range(9):
+            assert page.dismiss_known_onboarding()
+    enable.click.assert_not_called()
+    assert close.click.call_count == 2

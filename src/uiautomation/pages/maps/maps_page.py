@@ -2,16 +2,35 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Literal, cast
 from urllib.parse import urlencode
 
+from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.webelement import WebElement
 from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException
 
 from ...drivers.ios_driver import SystemApps
 from ..base_page import BasePage
 from ..system_prompts import answer_system_prompt
+
+LOGGER = logging.getLogger(__name__)
+ETA_SHEET = "Get Notified When Friends Share Their ETAs"
+# What dismiss_known_onboarding does on each successive call while one sheet stays open.
+# A sheet's own buttons come first. Maps has been seen ignoring "Not Now" on the ETA
+# sheet for 45 s, so other ways out follow, each given a second call to take effect.
+STUCK_SHEET_STEPS = (
+    "tap its button",
+    "tap its button",
+    "swipe down",
+    "wait",
+    "tap its button by position",
+    "wait",
+    "Enable Notifications, then decline",
+    "wait",
+    "wait",
+)
 
 
 class MapsPage(BasePage):
@@ -73,23 +92,79 @@ class MapsPage(BasePage):
                 continue
         return None
 
+    def __init__(self, driver: WebDriver) -> None:
+        super().__init__(driver)
+        # Calls so far on each sheet that is still open, and the last step taken on it.
+        self._sheet_attempts: dict[str, int] = {}
+        self._sheet_last_step: dict[str, str] = {}
+
     def dismiss_known_onboarding(self, permission: Literal["allow", "deny"] = "deny") -> bool:
-        """Dismiss only recognized Maps prompts; leave unexpected alerts to fail."""
+        """Dismiss only recognized Maps prompts; leave unexpected alerts to fail.
+
+        A known sheet that stays open after its own button is tapped twice is closed
+        another way (see STUCK_SHEET_STEPS), and the step that worked is logged.
+        """
         if answer_system_prompt(self.driver, "Maps", permission):
             return True
         for heading, buttons in (
-            ("Get Notified When Friends Share Their ETAs", ("Dismiss", "Not Now")),
+            (ETA_SHEET, ("Dismiss", "Not Now")),
             ("EnrichmentWarmingSheetGraphic_Light", ("Continue",)),
             ("Choose Your Route Options", ("xmark.circle.fill",)),
         ):
-            if self._visible((self.By.ACCESSIBILITY_ID, heading)):
-                for button in buttons:
-                    control = self._visible((self.By.ACCESSIBILITY_ID, button))
-                    if control:
-                        control.click()
-                        return True
-                raise AssertionError(f"Known Maps sheet has no dismiss control: {heading}")
+            if not self._visible((self.By.ACCESSIBILITY_ID, heading)):
+                attempts = self._sheet_attempts.pop(heading, 0)
+                last_step = self._sheet_last_step.pop(heading, None)
+                if attempts > 2 and last_step is not None:
+                    LOGGER.warning("Maps sheet %r closed after: %s", heading, last_step)
+                continue
+            attempt = self._sheet_attempts.get(heading, 0)
+            self._sheet_attempts[heading] = attempt + 1
+            if attempt >= len(STUCK_SHEET_STEPS):
+                raise AssertionError(
+                    f"Maps sheet {heading!r} stayed open after {attempt} attempts: "
+                    + ", ".join(dict.fromkeys(STUCK_SHEET_STEPS))
+                )
+            step = STUCK_SHEET_STEPS[attempt]
+            if attempt >= 2 and step != "wait":
+                LOGGER.warning(
+                    "Maps sheet %r is still open after %d attempts; trying: %s",
+                    heading,
+                    attempt,
+                    step,
+                )
+            self._take_sheet_step(heading, buttons, step)
+            return True
         return False
+
+    def _take_sheet_step(self, heading: str, buttons: tuple[str, ...], step: str) -> None:
+        """Carry out one step of STUCK_SHEET_STEPS on an open sheet."""
+        if step == "wait":
+            return
+        self._sheet_last_step[heading] = step
+        if step == "swipe down":
+            self.driver.execute_script("mobile: swipe", {"direction": "down"})
+            return
+        if step == "Enable Notifications, then decline":
+            # The notification prompt that follows is declined by answer_system_prompt
+            # on the next call. Other sheets have no such button, so they just wait.
+            control = self._visible((self.By.ACCESSIBILITY_ID, "Enable Notifications"))
+            if heading == ETA_SHEET and control is not None:
+                control.click()
+            return
+        for button in buttons:
+            control = self._visible((self.By.ACCESSIBILITY_ID, button))
+            if control is None:
+                continue
+            if step == "tap its button by position":
+                rect = control.rect
+                self.driver.execute_script(
+                    "mobile: tap",
+                    {"x": rect["x"] + rect["width"] / 2, "y": rect["y"] + rect["height"] / 2},
+                )
+            else:
+                control.click()
+            return
+        raise AssertionError(f"Known Maps sheet has no dismiss control: {heading}")
 
     def ready_control(
         self, locator: tuple[str, str], permission: Literal["allow", "deny"] = "deny"
