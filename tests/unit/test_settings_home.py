@@ -10,10 +10,12 @@ from selenium.webdriver.support.wait import WebDriverWait
 from uiautomation.pages.settings.settings_home import SettingsHomePage
 
 
-def settings_xml(rows: str, extra: str = "", app_name: str = "Settings") -> str:
+def settings_xml(
+    rows: str, extra: str = "", app_name: str = "Settings", list_visible: str = "true"
+) -> str:
     """Build a small realistic hierarchy instead of mocking each locator."""
     return f'''<AppiumAUT><XCUIElementTypeApplication name="{app_name}" visible="true">
-    <XCUIElementTypeCollectionView visible="true">{rows}</XCUIElementTypeCollectionView>
+    <XCUIElementTypeCollectionView visible="{list_visible}">{rows}</XCUIElementTypeCollectionView>
     {extra}</XCUIElementTypeApplication></AppiumAUT>'''
 
 
@@ -64,6 +66,14 @@ def test_readiness_accepts_device_and_simulator_anchors(names: tuple[str, str]) 
     page = SettingsHomePage(driver)
     assert page.is_home_visually_ready()
     driver.find_element.assert_not_called()
+
+
+def test_readiness_accepts_rows_in_a_list_reported_not_visible() -> None:
+    # iOS 27.3: the sidebar collection view is visible="false" while its rows are visible.
+    driver = driver_from_xml(
+        settings_xml(row("general") + row("accessibility"), list_visible="false")
+    )
+    assert SettingsHomePage(driver).is_home_visually_ready()
 
 
 @pytest.mark.parametrize(

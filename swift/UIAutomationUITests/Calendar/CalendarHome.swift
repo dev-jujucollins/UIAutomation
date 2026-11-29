@@ -37,7 +37,24 @@ struct CalendarHome {
     var toggleViewButton: XCUIElement { app.element("toggle-day-list-view") }
     var searchButton: XCUIElement { app.element("searchbar-button") }
     var addButton: XCUIElement { app.element("add-plus-button") }
+    /// iOS 27.2 and earlier label the selected day "Saturday – Nov 28, 2026"; 27.3 dropped it.
     var currentDayLabel: XCUIElement { app.element("current-day") }
+    /// The day strip shows unselected days as buttons and the selected day as an Other named
+    /// "Today, Saturday, November 28" or "Saturday, November 21".
+    var selectedDay: XCUIElement {
+        let pattern = "^(Today, )?(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday), "
+            + "[A-Za-z]+ [0-9]{1,2}$"
+        return app.otherElements
+            .matching(NSPredicate(format: "label MATCHES %@ OR identifier MATCHES %@", pattern, pattern))
+            .firstMatch
+    }
+    /// iOS 27.3 titles day view with the selected month and year, e.g. "November 2026".
+    var monthTitle: XCUIElement {
+        let pattern = "^[A-Za-z]+ [0-9]{4}$"
+        return app.staticTexts
+            .matching(NSPredicate(format: "label MATCHES %@ OR identifier MATCHES %@", pattern, pattern))
+            .firstMatch
+    }
     var todayButton: XCUIElement { app.element("today-button") }
     var calendarsButton: XCUIElement { app.element("calendars-button") }
     var inboxButton: XCUIElement { app.element("inbox-button") }
@@ -83,11 +100,10 @@ struct CalendarHome {
         monthViewNavBar.waitForVisible(timeout: timeout)
     }
 
-    /// The displayed month's full name, from the current-day label.
+    /// The selected day's month name.
     func currentMonth() -> String? {
-        guard currentDayLabel.appears() else { return nil }
-        let label = currentDayLabel.label
-        return Self.months.first { label.contains($0.prefix(3)) }
+        guard let day = try? selectedDate() else { return nil }
+        return Self.months[day.month - 1]
     }
 
     /// Parse the English current-day label, rejecting incomplete dates.
@@ -105,12 +121,30 @@ struct CalendarHome {
         throw PageError("Unrecognized Calendar date label: \(label)")
     }
 
-    /// The displayed day, read from the label rather than from a Today control.
-    func selectedDate() throws -> Day {
-        guard currentDayLabel.appears() else {
-            throw PageError("Calendar current-day control is missing")
+    /// Parse "Today, Saturday, November 28" with the year from "November 2026".
+    static func parseDayStripDate(_ day: String, title: String) throws -> Day {
+        let parts = title.split(separator: " ")
+        guard parts.count == 2, let titleMonth = months.firstIndex(of: String(parts[0])),
+              let year = Int(parts[1])
+        else { throw PageError("Unrecognized Calendar month title: \(title)") }
+        let name = day.hasPrefix("Today, ") ? String(day.dropFirst("Today, ".count)) : day
+        let selected = try parseSelectedDate("\(name), \(year)")
+        // A week that spans New Year can show a day from the month next to the title's.
+        switch selected.month - (titleMonth + 1) {
+        case 11: return Day(year: year - 1, month: selected.month, day: selected.day)
+        case -11: return Day(year: year + 1, month: selected.month, day: selected.day)
+        default: return selected
         }
-        return try Self.parseSelectedDate(currentDayLabel.label)
+    }
+
+    /// The displayed day, read from labels rather than from a Today control.
+    func selectedDate() throws -> Day {
+        try waitUntil("Calendar shows no selected day") {
+            currentDayLabel.exists || selectedDay.exists
+        }
+        if currentDayLabel.exists { return try Self.parseSelectedDate(currentDayLabel.label) }
+        guard monthTitle.exists else { throw PageError("Calendar shows no month title") }
+        return try Self.parseDayStripDate(selectedDay.label, title: monthTitle.label)
     }
 
     func isTodaySelected() throws -> Bool { try selectedDate() == Day.today }

@@ -15,6 +15,22 @@ if TYPE_CHECKING:
     from .new_event import NewEventPage
 
 
+MONTHS = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+
+
 class CalendarHomePage(BasePage):
     """
     Page object for the Calendar app home screen (Month view).
@@ -34,7 +50,21 @@ class CalendarHomePage(BasePage):
     TOGGLE_VIEW_BUTTON = (BasePage.By.ACCESSIBILITY_ID, "toggle-day-list-view")
     SEARCH_BUTTON = (BasePage.By.ACCESSIBILITY_ID, "searchbar-button")
     ADD_BUTTON = (BasePage.By.ACCESSIBILITY_ID, "add-plus-button")
+    # iOS 27.2 and earlier label the selected day "Saturday – Nov 28, 2026"; 27.3 dropped it.
     CURRENT_DAY_LABEL = (BasePage.By.ACCESSIBILITY_ID, "current-day")
+    # The day strip shows unselected days as buttons and the selected day as an Other named
+    # "Today, Saturday, November 28" or "Saturday, November 21".
+    SELECTED_DAY = (
+        BasePage.By.IOS_PREDICATE,
+        "type == 'XCUIElementTypeOther' AND name MATCHES "
+        "'^(Today, )?(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday), "
+        "[A-Za-z]+ [0-9]{1,2}$'",
+    )
+    # iOS 27.3 titles day view with the selected month and year, e.g. "November 2026".
+    MONTH_TITLE = (
+        BasePage.By.IOS_PREDICATE,
+        "type == 'XCUIElementTypeStaticText' AND name MATCHES '^[A-Za-z]+ [0-9]{4}$'",
+    )
 
     # Toolbar buttons
     TODAY_BUTTON = (BasePage.By.ACCESSIBILITY_ID, "today-button")
@@ -50,7 +80,7 @@ class CalendarHomePage(BasePage):
         "CALENDARS_BUTTON",
         "INBOX_BUTTON",
         "SEARCH_BUTTON",
-        "CURRENT_DAY_LABEL",
+        "SELECTED_DAY",
         "TOGGLE_VIEW_BUTTON",
     )
 
@@ -78,35 +108,15 @@ class CalendarHomePage(BasePage):
 
     def get_current_month(self) -> str | None:
         """
-        Get the currently displayed month name from the current day label.
+        Get the month of the selected day.
 
         Returns:
             Month name (e.g., "January") or None.
         """
-        # current-day shows a format like "Sunday – Jan 11, 2026"
-        if self.is_element_present(self.CURRENT_DAY_LABEL):
-            element = self.find_element(self.CURRENT_DAY_LABEL)
-            label = element.get_attribute("label")
-            if label and isinstance(label, str):
-                # Parse month from label like "Sunday – Jan 11, 2026"
-                month_abbrevs = {
-                    "Jan": "January",
-                    "Feb": "February",
-                    "Mar": "March",
-                    "Apr": "April",
-                    "May": "May",
-                    "Jun": "June",
-                    "Jul": "July",
-                    "Aug": "August",
-                    "Sep": "September",
-                    "Oct": "October",
-                    "Nov": "November",
-                    "Dec": "December",
-                }
-                for abbrev, full_name in month_abbrevs.items():
-                    if abbrev in label:
-                        return full_name
-        return None
+        try:
+            return MONTHS[self.get_selected_date().month - 1]
+        except ValueError:
+            return None
 
     def tap_today(self) -> None:
         """Navigate to today's date."""
@@ -255,21 +265,7 @@ class CalendarHomePage(BasePage):
     @staticmethod
     def parse_selected_date(label: str) -> date:
         """Parse the English current-day label, rejecting incomplete dates."""
-        months = (
-            "January",
-            "February",
-            "March",
-            "April",
-            "May",
-            "June",
-            "July",
-            "August",
-            "September",
-            "October",
-            "November",
-            "December",
-        )
-        for number, month in enumerate(months, start=1):
+        for number, month in enumerate(MONTHS, start=1):
             match = re.search(rf"\b(?:{month}|{month[:3]})\s+(\d{{1,2}}),?\s+(\d{{4}})\b", label)
             if match:
                 return date(int(match[2]), number, int(match[1]))
@@ -277,7 +273,45 @@ class CalendarHomePage(BasePage):
 
     def get_selected_date(self) -> date:
         """Read the displayed day rather than presence of a Today control."""
+        if not self.driver.find_elements(*self.CURRENT_DAY_LABEL):
+            return self._get_day_strip_date()
         label = self.get_attribute(self.CURRENT_DAY_LABEL, "label")
         if label is None:
             raise ValueError("Calendar current-day control has no date label")
         return self.parse_selected_date(label)
+
+    def _get_day_strip_date(self) -> date:
+        """Combine the day strip's selected day with the month title's year (iOS 27.3+)."""
+        days = self._visible_names(self.SELECTED_DAY)
+        titles = self._visible_names(self.MONTH_TITLE)
+        if not days:
+            raise ValueError("Calendar shows no selected day")
+        if not titles:
+            raise ValueError("Calendar shows no month title")
+        return self.parse_day_strip_date(days[0], titles[0])
+
+    def _visible_names(self, locator: tuple[str, str]) -> list[str]:
+        names = []
+        for element in self.driver.find_elements(*locator):
+            try:
+                name = element.get_attribute("name")
+                if isinstance(name, str) and element.is_displayed():
+                    names.append(name)
+            except StaleElementReferenceException:
+                continue
+        return names
+
+    @classmethod
+    def parse_day_strip_date(cls, day: str, title: str) -> date:
+        """Parse "Today, Saturday, November 28" with the year from "November 2026"."""
+        title_month, _, year_text = title.rpartition(" ")
+        if title_month not in MONTHS or not year_text.isdigit():
+            raise ValueError(f"Unrecognized Calendar month title: {title!r}")
+        selected = cls.parse_selected_date(f"{day.removeprefix('Today, ')}, {year_text}")
+        # A week that spans New Year can show a day from the month next to the title's.
+        offset = selected.month - (MONTHS.index(title_month) + 1)
+        if offset == 11:
+            return selected.replace(year=selected.year - 1)
+        if offset == -11:
+            return selected.replace(year=selected.year + 1)
+        return selected

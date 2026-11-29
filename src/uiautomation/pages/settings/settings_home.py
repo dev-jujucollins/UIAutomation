@@ -184,14 +184,15 @@ class SettingsHomePage(BasePage):
                 for element in app.find_elements(self.By.CLASS_NAME, "XCUIElementTypeAlert")
             ):
                 return ["visible alert blocks Settings home"]
+            # iOS 27.3 reports the sidebar collection view itself as not visible while its
+            # rows are, so only the rows need to be visible.
             lists = [
                 element
                 for kind in ("XCUIElementTypeCollectionView", "XCUIElementTypeTable")
                 for element in app.find_elements(self.By.CLASS_NAME, kind)
-                if element.is_displayed()
             ]
             if not lists:
-                return ["Settings list is not visible"]
+                return ["Settings list is missing"]
             names = ", ".join(f"'{name}'" for name in sorted(self.INITIAL_SCREEN_ANCHOR_NAMES))
             anchors = {
                 name
