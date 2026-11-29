@@ -11,6 +11,16 @@ from uiautomation.utils.simulator_control import (
 )
 
 
+@pytest.fixture(autouse=True)
+def stop_wda():
+    """Never signal real WebDriverAgent processes from unit tests."""
+    with (
+        patch("uiautomation.drivers.ios_driver.stop_stray_wda") as by_device,
+        patch("uiautomation.drivers.ios_driver.stop_wda_using") as by_folder,
+    ):
+        yield by_device, by_folder
+
+
 def test_default_driver_targets_iphone_18_pro() -> None:
     """Direct driver usage should target the preferred installed simulator."""
     capabilities = IOSDriver(IOSDriverConfig())._build_options().to_capabilities()
@@ -227,3 +237,20 @@ def test_booted_simulator_is_reused_with_app_state_reset() -> None:
     shutdown.assert_not_called()
     boot.assert_called_once_with("sim-id")
     reset.assert_called_once_with("sim-id")
+
+
+def test_startup_stops_webdriveragent_left_on_any_simulator(stop_wda) -> None:
+    """A run left on another simulator holds port 8100; its build folder identifies it."""
+    by_device, by_folder = stop_wda
+    wrapper = IOSDriver(
+        IOSDriverConfig(open_simulator_app=False, derived_data_path="artifacts/wda-derived-data")
+    )
+    simulator = SimulatorDevice("iPhone", "sim-id", "27.2", "Booted", True)
+    with (
+        patch("uiautomation.drivers.ios_driver.find_simulator", return_value=simulator),
+        patch("uiautomation.drivers.ios_driver.boot_simulator"),
+        patch("uiautomation.drivers.ios_driver.reset_simulator_app_state"),
+    ):
+        wrapper._prepare_simulator()
+    by_device.assert_called_once_with("sim-id")
+    by_folder.assert_called_once_with(Path("artifacts/wda-derived-data").resolve())

@@ -27,7 +27,7 @@ from uiautomation.pages.settings import SettingsHomePage, WifiSettingsPage
 from uiautomation.utils import terminal_output
 from uiautomation.utils.app_launcher import AppLauncher
 from uiautomation.utils.appium_service import is_local_appium_url
-from uiautomation.utils.failure_artifacts import artifact_links, capture_failure
+from uiautomation.utils.failure_artifacts import TestTimeout, artifact_links, capture_failure
 from uiautomation.utils.local_site import serve_directory
 from uiautomation.utils.parallel import worker_slot
 from uiautomation.utils.run_reporting import RunReport
@@ -452,14 +452,18 @@ def ios_driver(
             except (OSError, subprocess.SubprocessError):
                 logging.getLogger(__name__).exception("Unable to restore %s", setting)
         driver.quit()
-        # Workers stay booted like the main simulator: a rebooted worker's next session
-        # takes ~90 s instead of ~30 s. Appium leaves WDA's xcodebuild running, which
-        # makes the next run's simctl calls hang, so stop it.
-        if worker_slot(request.config) is not None and driver_config.udid:
+        # Appium leaves WDA's xcodebuild running after the session. It holds the simulator,
+        # which makes the next run's simctl calls hang, and port 8100, which a serial run on
+        # another simulator needs. Simulators stay booted, so only WDA is stopped.
+        if (
+            driver_config.udid
+            and request.config.getoption("--udid") is None
+            and is_local_appium_url(request.config.getoption("--appium-server"))
+        ):
             try:
                 stop_stray_wda(driver_config.udid)
             except (OSError, subprocess.SubprocessError):
-                logging.getLogger(__name__).exception("Unable to stop worker WebDriverAgent")
+                logging.getLogger(__name__).exception("Unable to stop WebDriverAgent")
 
 
 @pytest.fixture(scope="function")
@@ -850,7 +854,8 @@ def pytest_runtest_makereport(item, call):
                         for name, url in artifact_links(destination, Path(html_path).resolve())
                     ]
                 )
-        except Exception:
+        except (Exception, TestTimeout):
+            # TestTimeout too: a test timeout here would otherwise abort the whole run.
             logging.getLogger(__name__).exception("Unable to save failure artifacts")
 
 
