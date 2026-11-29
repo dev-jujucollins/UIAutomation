@@ -164,7 +164,7 @@ final class CalendarTests: SystemAppTestCase {
             "Calendars button": home.calendarsButton,
             "Inbox button": home.inboxButton,
             "Search button": home.searchButton,
-            "Current day label": home.currentDayLabel,
+            "Selected day": home.selectedDay,
             "Day/list toggle": home.toggleViewButton,
         ])
     }
