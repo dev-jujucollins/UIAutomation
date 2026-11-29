@@ -27,7 +27,7 @@ from uiautomation.pages.settings import SettingsHomePage, WifiSettingsPage
 from uiautomation.utils import terminal_output
 from uiautomation.utils.app_launcher import AppLauncher
 from uiautomation.utils.appium_service import is_local_appium_url
-from uiautomation.utils.failure_artifacts import artifact_links, capture_failure
+from uiautomation.utils.failure_artifacts import TestTimeout, artifact_links, capture_failure
 from uiautomation.utils.local_site import serve_directory
 from uiautomation.utils.parallel import worker_slot
 from uiautomation.utils.run_reporting import RunReport
@@ -850,7 +850,8 @@ def pytest_runtest_makereport(item, call):
                         for name, url in artifact_links(destination, Path(html_path).resolve())
                     ]
                 )
-        except Exception:
+        except (Exception, TestTimeout):
+            # TestTimeout too: a test timeout here would otherwise abort the whole run.
             logging.getLogger(__name__).exception("Unable to save failure artifacts")
 
 

@@ -8,9 +8,15 @@ from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 
+import pytest
 from appium.webdriver.webdriver import WebDriver
 
 from uiautomation.utils.crash_reports import collect_simulator_crashes
+
+# pytest-timeout ends a test by raising pytest's Failed from a signal handler, and its
+# timer is still running while failure evidence is captured. Failed is a BaseException,
+# so `except Exception` misses it, and escaping a report hook it aborts the whole session.
+TestTimeout = pytest.fail.Exception
 
 
 def artifact_links(destination: Path, report_path: Path) -> list[tuple[str, str]]:
@@ -20,6 +26,19 @@ def artifact_links(destination: Path, report_path: Path) -> list[tuple[str, str]
         for file in sorted(destination.iterdir())
         if file.is_file()
     ]
+
+
+def _capture_device_state(driver: WebDriver, destination: Path, errors: list[str]) -> None:
+    """Save a screenshot and the page source; either failing leaves the other to run."""
+    try:
+        if not driver.save_screenshot(str(destination / "screen.png")):
+            errors.append("Screenshot command returned false")
+    except Exception as error:
+        errors.append(f"Screenshot: {error}")
+    try:
+        (destination / "page.xml").write_text(driver.page_source, encoding="utf-8")
+    except Exception as error:
+        errors.append(f"Page source: {error}")
 
 
 def capture_failure(
@@ -38,14 +57,11 @@ def capture_failure(
     errors: list[str] = []
     if driver is not None:
         try:
-            if not driver.save_screenshot(str(destination / "screen.png")):
-                errors.append("Screenshot command returned false")
-        except Exception as error:
-            errors.append(f"Screenshot: {error}")
-        try:
-            (destination / "page.xml").write_text(driver.page_source, encoding="utf-8")
-        except Exception as error:
-            errors.append(f"Page source: {error}")
+            _capture_device_state(driver, destination, errors)
+        except TestTimeout:
+            # The device stopped answering. Skip its remaining calls, which would hang with
+            # no timer left to stop them, and still save the local evidence below.
+            errors.append("Device capture interrupted by the test timeout")
     else:
         errors.append("No active driver available")
     try:

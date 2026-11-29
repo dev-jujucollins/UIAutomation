@@ -460,3 +460,30 @@ def test_manifest_records_display_settings(harness) -> None:
     harness.runpytest_subprocess("--appearance", "dark", "-q").assert_outcomes(passed=1)
     (manifest,) = harness.path.glob("artifacts/*/run.json")
     assert json.loads(manifest.read_text())["options"]["appearance"] == "dark"
+
+
+def test_timeout_during_failure_capture_fails_one_test_not_the_run(harness) -> None:
+    """A screenshot that hangs past pytest-timeout must not abort the session."""
+    harness.makepyfile("""
+import time
+import pytest
+from pathlib import Path
+class Driver:
+    page_source = "<Application/>"
+    def save_screenshot(self, path):
+        time.sleep(30)
+        return True
+@pytest.fixture
+def driver(): return Driver()
+def test_hangs_in_capture(driver): assert False, "intentional failure"
+def test_runs_afterwards(): pass
+""")
+    result = harness.runpytest_subprocess("-q", "-p", "no:randomly", "--timeout=2")
+    assert "INTERNALERROR" not in result.stdout.str() + result.stderr.str()
+    result.assert_outcomes(failed=1, passed=1)
+    (failure,) = harness.path.glob("artifacts/*/*/failure.json")
+    details = json.loads(failure.read_text())
+    assert "intentional failure" in details["failure"]
+    assert details["capture_errors"][0] == "Device capture interrupted by the test timeout"
+    # The hung device is not asked for anything else once the timeout fires.
+    assert not failure.with_name("page.xml").exists()
