@@ -33,6 +33,13 @@ SUITES = {
         "-m",
         "accessibility",
     ],
+    "snapshots": [
+        "tests/integration",
+        "--run-integration",
+        "--run-diagnostics",
+        "-m",
+        "snapshots",
+    ],
     "journey": [
         "tests/integration",
         "--run-integration",

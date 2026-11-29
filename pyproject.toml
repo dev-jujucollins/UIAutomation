@@ -61,6 +61,7 @@ markers = [
     "diagnostic: Environment-dependent observations",
     "locators: Health check that key page locators still match",
     "accessibility: Diagnostic that visible controls have accessibility labels",
+    "snapshots: Diagnostic that saves each main screen's UI for runtime comparison",
     "settings: Tests for the Settings app",
     "contacts: Tests for Contacts app",
     "calendar: Tests for Calendar app",

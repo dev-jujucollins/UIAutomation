@@ -85,6 +85,60 @@ they do not prove flakiness because code and environment can differ across runs.
 No retries run automatically. Extract multiple CI bundles under one artifact root
 to compare their manifests; keep each run's unique directory name.
 
+## Compare iOS runtimes
+
+When a new iOS version arrives, run the same suites on a simulator for each runtime,
+then compare them:
+
+```bash
+uv run uiautomation locators  --device-name "iPhone 18 Pro" --platform-version 27.3
+uv run uiautomation smoke     --device-name "iPhone 18 Pro" --platform-version 27.3
+uv run uiautomation snapshots --device-name "iPhone 18 Pro" --platform-version 27.3
+# ...and the same on 27.2 if it has no recent runs, then:
+uv run uiautomation compare --from 27.2 --to 27.3 --device "iPhone 18 Pro"
+uv run uiautomation compare --from 27.2 --to 27.3 --json
+```
+
+Run `locators` first: after an update most failures are renamed controls, not
+behavior changes. A test that fails while its screen's locators still match is
+worth investigating.
+
+`compare` reads every `run.json` under `--artifacts-dir` and uses, for each runtime,
+the newest result of each test and the newest snapshot of each screen, so partial
+runs combine. It reports:
+
+| Section | Meaning |
+| --- | --- |
+| Regressed | Passed on `--from`, fails on `--to` |
+| Fixed | Failed on `--from`, passes on `--to` |
+| Still failing | Fails on both |
+| Newly skipped | Ran on `--from`, skipped on `--to` |
+| Only run on … | Tests with results on one runtime only, such as new tests |
+| Screens with UI changes | Elements newly visible (`+`) and no longer visible (`-`) per screen |
+
+It exits 1 when any test regressed, so a script can act on it. `--device` limits
+both sides to one simulator name; without it, runs on every device count.
+
+### UI snapshots
+
+`uiautomation snapshots` opens each app's main screens (the same ones `locators`
+checks) and saves `snapshots/<screen>.json` beside the run's `run.json`. A snapshot
+lists the visible elements as `Type: identifier | label`, with a count for repeats.
+To keep two runtimes' snapshots comparable, it leaves out positions, values and the
+keyboard, replaces UUIDs with `<id>`, memory addresses with `<address>`, clock times
+with `<time>`, other digits with `#`, and month, weekday and relative-day names with
+`<date>`, and cuts text after 80 characters. The raw page source is saved beside each
+snapshot as `<screen>.xml` and re-read with the current rules, so improved rules also
+apply to runtimes you can no longer run. Elements with neither an identifier
+nor a label are structure and are left out.
+
+Snapshots hold visible elements only, so `-` means gone, hidden or renamed: an element
+that still exists but stopped reporting itself visible shows as `-`. A changed label
+shows as one element on each side. New buttons, rows and sheets on the `+` side are
+where new features appeared and may need tests. Screens
+show what was visible when captured, so a sheet or prompt open at that moment
+appears too.
+
 ## Rerun failures
 
 ```bash
