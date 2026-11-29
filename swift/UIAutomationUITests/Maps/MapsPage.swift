@@ -41,26 +41,97 @@ struct MapsPage {
         ).allElementsBoundByIndex.first(where: \.isVisible)
     }
 
+    nonisolated static let etaSheet = "Get Notified When Friends Share Their ETAs"
+
+    /// What `dismissKnownOnboarding` does on each successive call while one sheet stays open.
+    /// A sheet's own buttons come first. Maps has been seen ignoring "Not Now" on the ETA
+    /// sheet for 45 s, so other ways out follow, each given a second call to take effect.
+    /// Matches STUCK_SHEET_STEPS in src/uiautomation/pages/maps/maps_page.py.
+    nonisolated static let stuckSheetSteps = [
+        "tap its button", "tap its button",
+        "swipe down", "wait",
+        "tap its button by position", "wait",
+        "Enable Notifications, then decline", "wait", "wait",
+    ]
+
+    /// Calls so far on each sheet that is still open, and the last step taken on it.
+    final class SheetAttempts {
+        var counts: [String: Int] = [:]
+        var lastStep: [String: String] = [:]
+    }
+
+    private let attempts = SheetAttempts()
+
     /// Dismiss only recognized Maps prompts; leave unexpected alerts to fail.
+    ///
+    /// A known sheet that stays open after its own button is tapped twice is closed
+    /// another way (see `stuckSheetSteps`), and the step that worked is logged.
     func dismissKnownOnboarding(_ permission: Permission = .deny) throws -> Bool {
         if try SystemPrompts.answer(in: app, context: "Maps", permission: permission) {
             return true
         }
         let sheets: [(heading: String, buttons: [String])] = [
-            ("Get Notified When Friends Share Their ETAs", ["Dismiss", "Not Now"]),
+            (Self.etaSheet, ["Dismiss", "Not Now"]),
             ("EnrichmentWarmingSheetGraphic_Light", ["Continue"]),
             ("Choose Your Route Options", ["xmark.circle.fill"]),
         ]
-        for sheet in sheets where app.visible(sheet.heading) != nil {
-            for button in sheet.buttons {
-                if let control = app.visible(button) {
-                    control.tap()
-                    return true
+        for sheet in sheets {
+            guard app.visible(sheet.heading) != nil else {
+                let count = attempts.counts.removeValue(forKey: sheet.heading) ?? 0
+                if let step = attempts.lastStep.removeValue(forKey: sheet.heading), count > 2 {
+                    print("MapsPage: sheet '\(sheet.heading)' closed after: \(step)")
                 }
+                continue
             }
-            throw PageError("Known Maps sheet has no dismiss control: \(sheet.heading)")
+            let attempt = attempts.counts[sheet.heading, default: 0]
+            attempts.counts[sheet.heading] = attempt + 1
+            guard attempt < Self.stuckSheetSteps.count else {
+                var tried: [String] = []
+                for step in Self.stuckSheetSteps where !tried.contains(step) { tried.append(step) }
+                throw PageError(
+                    "Maps sheet '\(sheet.heading)' stayed open after \(attempt) attempts: "
+                        + tried.joined(separator: ", "))
+            }
+            let step = Self.stuckSheetSteps[attempt]
+            if attempt >= 2, step != "wait" {
+                print(
+                    "MapsPage: sheet '\(sheet.heading)' is still open after \(attempt) attempts; "
+                        + "trying: \(step)")
+            }
+            try takeSheetStep(step, heading: sheet.heading, buttons: sheet.buttons)
+            return true
         }
         return false
+    }
+
+    /// Carry out one step of `stuckSheetSteps` on an open sheet.
+    private func takeSheetStep(_ step: String, heading: String, buttons: [String]) throws {
+        if step == "wait" { return }
+        attempts.lastStep[heading] = step
+        switch step {
+        case "swipe down":
+            app.swipeDown()
+            return
+        case "Enable Notifications, then decline":
+            // The notification prompt that follows is declined by SystemPrompts.answer on
+            // the next call. Other sheets have no such button, so they just wait.
+            if heading == Self.etaSheet, let control = app.visible("Enable Notifications") {
+                control.tap()
+            }
+            return
+        default:
+            break
+        }
+        for button in buttons {
+            guard let control = app.visible(button) else { continue }
+            if step == "tap its button by position" {
+                control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            } else {
+                control.tap()
+            }
+            return
+        }
+        throw PageError("Known Maps sheet has no dismiss control: \(heading)")
     }
 
     /// Wait through known onboarding and asynchronous service responses for a control.
