@@ -452,14 +452,18 @@ def ios_driver(
             except (OSError, subprocess.SubprocessError):
                 logging.getLogger(__name__).exception("Unable to restore %s", setting)
         driver.quit()
-        # Workers stay booted like the main simulator: a rebooted worker's next session
-        # takes ~90 s instead of ~30 s. Appium leaves WDA's xcodebuild running, which
-        # makes the next run's simctl calls hang, so stop it.
-        if worker_slot(request.config) is not None and driver_config.udid:
+        # Appium leaves WDA's xcodebuild running after the session. It holds the simulator,
+        # which makes the next run's simctl calls hang, and port 8100, which a serial run on
+        # another simulator needs. Simulators stay booted, so only WDA is stopped.
+        if (
+            driver_config.udid
+            and request.config.getoption("--udid") is None
+            and is_local_appium_url(request.config.getoption("--appium-server"))
+        ):
             try:
                 stop_stray_wda(driver_config.udid)
             except (OSError, subprocess.SubprocessError):
-                logging.getLogger(__name__).exception("Unable to stop worker WebDriverAgent")
+                logging.getLogger(__name__).exception("Unable to stop WebDriverAgent")
 
 
 @pytest.fixture(scope="function")

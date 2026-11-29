@@ -25,6 +25,7 @@ from uiautomation.utils.simulator_control import (
     reset_simulator_app_state,
     shutdown_simulator,
     stop_stray_wda,
+    stop_wda_using,
 )
 from uiautomation.utils.wda_setup import ensure_prebuilt_wda
 
@@ -183,6 +184,9 @@ class IOSDriver:
                 f"Simulator not found for {self.config.device_name} iOS {self.config.platform_version}."
             )
         stop_stray_wda(simulator.udid)
+        if self.config.derived_data_path:
+            # A run left on another simulator holds the port this session needs.
+            stop_wda_using(Path(self.config.derived_data_path).resolve())
 
         if self.config.reset_simulator_state and not self.config.no_reset:
             if self.config.restart_simulator and simulator.state != "Shutdown":

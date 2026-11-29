@@ -10,6 +10,13 @@ from uiautomation.utils import simulator_control as simulators
 from uiautomation.utils.run_history import rerun_options
 
 
+@pytest.fixture(autouse=True)
+def stop_stray_wda():
+    """Never signal real WebDriverAgent processes from unit tests."""
+    with patch.object(pytest_plugin, "stop_stray_wda") as stop:
+        yield stop
+
+
 def test_ui_settings_use_simctl_ui() -> None:
     with patch.object(simulators.subprocess, "run") as run:
         run.return_value.stdout = "light\n"
@@ -27,7 +34,13 @@ def test_ui_settings_use_simctl_ui() -> None:
 
 
 def _request(**options: object) -> SimpleNamespace:
-    values = {"--udid": None, "--appearance": None, "--content-size": None, **options}
+    values = {
+        "--udid": None,
+        "--appearance": None,
+        "--content-size": None,
+        "--appium-server": "http://localhost:4723",
+        **options,
+    }
     config = MagicMock()
     config.getoption.side_effect = lambda name, default=None: values.get(name, default)
     config.stash = {}
@@ -86,3 +99,35 @@ def test_rerun_repeats_display_settings() -> None:
     }
     options = rerun_options(run)
     assert options == ["--appearance", "dark", "--content-size", "accessibility-large"]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_serial_simulator_session_stops_its_webdriveragent(stop_stray_wda, fail: bool) -> None:
+    """Appium leaves WDA running; it would hold port 8100 for the next serial run."""
+    with patch.object(pytest_plugin, "IOSDriver") as driver_type:
+        fixture = pytest_plugin.ios_driver.__wrapped__(_request(), SimpleNamespace(udid="SIM"))
+        next(fixture)
+        if fail:
+            with pytest.raises(RuntimeError):
+                fixture.throw(RuntimeError("test failed"))
+        else:
+            with pytest.raises(StopIteration):
+                next(fixture)
+    driver_type.return_value.quit.assert_called_once()
+    stop_stray_wda.assert_called_once_with("SIM")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"--udid": "PHONE"}, {"--appium-server": "http://ci-mac.example:4723"}],
+    ids=["physical-device", "remote-appium"],
+)
+def test_webdriveragent_on_other_machines_is_left_alone(stop_stray_wda, options) -> None:
+    with patch.object(pytest_plugin, "IOSDriver"):
+        fixture = pytest_plugin.ios_driver.__wrapped__(
+            _request(**options), SimpleNamespace(udid="SIM")
+        )
+        next(fixture)
+        with pytest.raises(StopIteration):
+            next(fixture)
+    stop_stray_wda.assert_not_called()

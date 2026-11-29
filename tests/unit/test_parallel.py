@@ -222,3 +222,32 @@ def test_worker_sessions_skip_the_reset_done_during_collection(tmp_path) -> None
         result = pytest_plugin.driver_config.__wrapped__(SimpleNamespace(config=config))
     assert result.reset_simulator_state is False
     assert result.derived_data_path.endswith("wda-derived-data-slot0")
+
+
+def test_wda_is_stopped_by_build_folder_on_any_simulator(tmp_path) -> None:
+    """Only our serial build folder matches: not a worker's folder or other xcodebuild runs."""
+    folder = tmp_path / "wda-derived-data"
+    wda = "xcodebuild test-without-building -project /x/WebDriverAgent.xcodeproj"
+    listing = "\n".join(
+        [
+            f"  101 {wda} -derivedDataPath {folder} -destination id=OTHER-SIM",
+            f"  102 {wda} -derivedDataPath {folder}-slot1 -destination id=WORKER",
+            f"  103 xcodebuild build -derivedDataPath {folder} -scheme SomethingElse",
+            f"  104 {wda} -derivedDataPath {folder}",
+            f"  105 {wda} -derivedDataPath {folder} -destination id=GONE",
+            "  106 /usr/bin/python3 unrelated.py",
+        ]
+    )
+
+    def kill(pid: int, _signal: int) -> None:
+        if pid == 105:
+            raise ProcessLookupError
+
+    with (
+        patch.object(simulators.subprocess, "run") as run,
+        patch.object(simulators.os, "kill", side_effect=kill) as signal_process,
+    ):
+        run.return_value.stdout = listing
+        assert simulators.stop_wda_using(folder) == [101, 104]
+    assert run.call_args.args[0] == ["ps", "-axo", "pid=,command="]
+    assert [call.args[0] for call in signal_process.call_args_list] == [101, 104, 105]

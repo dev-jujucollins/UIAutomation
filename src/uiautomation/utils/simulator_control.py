@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 from dataclasses import dataclass
 from itertools import takewhile
@@ -261,6 +262,40 @@ def stop_stray_wda(udid: str) -> None:
         text=True,
         timeout=30,
     )
+
+
+def stop_wda_using(derived_data: Path) -> list[int]:
+    """Stop WebDriverAgent ``xcodebuild`` runs built into this folder, on any simulator.
+
+    Serial runs share one build folder and WebDriverAgent's default port, 8100. A run left
+    on another simulator keeps the port, so the next session's WebDriverAgent cannot start.
+    Parallel workers each have their own folder and port, so they are left alone.
+
+    Returns:
+        Process IDs that were signalled.
+    """
+    listing = subprocess.run(  # noqa: S603
+        ["ps", "-axo", "pid=,command="],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    # Followed by a space or the end of the line, so a worker's "<folder>-slot1" never matches.
+    flag = f"-derivedDataPath {derived_data} "
+    stopped = []
+    for line in listing.stdout.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if "xcodebuild" not in command or "WebDriverAgent" not in command:
+            continue
+        if flag not in command + " " or not pid.isdigit():
+            continue
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+        stopped.append(int(pid))
+    return stopped
 
 
 def boot_simulator(udid: str) -> None:
