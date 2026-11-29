@@ -45,6 +45,7 @@ from uiautomation.utils.simulator_control import (
     set_ui_setting,
     stop_stray_wda,
 )
+from uiautomation.utils.ui_snapshots import save_snapshot
 from uiautomation.utils.wda_setup import (
     ensure_prebuilt_wda,
     has_prebuilt_wda,
@@ -484,6 +485,20 @@ def is_simulator(request) -> bool:
         True for simulator runs, False for physical devices.
     """
     return request.config.getoption("--udid") is None
+
+
+@pytest.fixture
+def ui_snapshot(request: pytest.FixtureRequest, driver: WebDriver):
+    """Save a normalized snapshot of the current screen beside this run's ``run.json``.
+
+    Call it last in a test: on iOS 27 a full page source can disturb later visibility
+    checks in the same app launch.
+    """
+
+    def save(screen: str) -> Path:
+        return save_snapshot(request.config.stash[RUN_DIRECTORY], screen, driver.page_source)
+
+    return save
 
 
 @pytest.fixture(scope="function")

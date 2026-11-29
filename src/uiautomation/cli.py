@@ -10,6 +10,7 @@ from pathlib import Path
 
 from uiautomation.utils.doctor import diagnose_environment, format_report
 from uiautomation.utils.local_runner import SUITES, run_suite
+from uiautomation.utils.run_compare import compare_runtimes, format_comparison, has_regressions
 from uiautomation.utils.run_history import (
     failed_tests,
     flaky_tests,
@@ -163,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
         "journey": "Run navigation journeys",
         "locators": "Report page locators that no longer match anything",
         "accessibility": "Report visible controls without accessibility labels",
+        "snapshots": "Save each app's main-screen UI for `uiautomation compare`",
     }
     for suite in SUITES:
         direct = commands.add_parser(suite, help=descriptions[suite], allow_abbrev=False)
@@ -227,6 +229,20 @@ def main(argv: list[str] | None = None) -> int:
         "--flaky", action="store_true", help="Only tests that both passed and failed"
     )
     history.add_argument("--runs", type=int, help="Only the most recent N completed runs")
+    compare = commands.add_parser(
+        "compare",
+        help="Compare two iOS runtimes: test outcomes and each screen's UI",
+        description="Uses the newest result of each test and snapshot of each screen "
+        "on each runtime. Exits 1 when a test that passed on --from fails on --to.",
+    )
+    compare.add_argument("--from", dest="before", required=True, help="Earlier runtime, e.g. 27.2")
+    compare.add_argument("--to", dest="after", required=True, help="Later runtime, e.g. 27.3")
+    compare.add_argument(
+        "--device", "--device-name", dest="device", help="Only runs on this simulator name"
+    )
+    compare.add_argument("--artifacts-dir", type=Path, default=Path("artifacts"))
+    compare.add_argument("--limit", type=int, default=25, help="Most lines per section")
+    compare.add_argument("--json", action="store_true")
     devices = commands.add_parser(
         "devices", help="List simulators and show which one a run would use"
     )
@@ -305,6 +321,18 @@ def main(argv: list[str] | None = None) -> int:
             else format_history(history_report, args.limit, args.flaky)
         )
         return 0
+    if args.command == "compare":
+        if args.limit < 1:
+            parser.error("--limit must be positive")
+        if not args.artifacts_dir.is_dir():
+            parser.error("--artifacts-dir must be an existing directory")
+        comparison = compare_runtimes(args.artifacts_dir, args.before, args.after, args.device)
+        print(
+            json.dumps(comparison, indent=2, ensure_ascii=False)
+            if args.json
+            else format_comparison(comparison, args.limit)
+        )
+        return 1 if has_regressions(comparison) else 0
     if args.command == "devices":
         available = [device for device in list_available_simulators() if device.is_available]
         target: SimulatorDevice | None = None

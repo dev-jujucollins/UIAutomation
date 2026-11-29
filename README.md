@@ -90,13 +90,14 @@ uv run uiautomation smoke
 uv run uiautomation journey
 uv run uiautomation locators        # Key page locators that no longer match
 uv run uiautomation accessibility   # Focusable controls with no accessibility label
+uv run uiautomation snapshots       # Save each main screen's UI for `compare`
 uv run uiautomation rerun           # Only the latest run's failures, same target
 ```
 
 `unit` selects `tests/unit`; `integration` selects `tests/integration`; `all`
 selects both. `smoke` selects the 10 integration smoke checks; `journey` selects
-integration journeys excluding saved-data and Maps guidance cases. `locators` and
-`accessibility` are opt-in diagnostics over the main screens of every app.
+integration journeys excluding saved-data and Maps guidance cases. `locators`,
+`accessibility` and `snapshots` are opt-in diagnostics over the main screens of every app.
 Diagnostics, saved-data lifecycle, and Maps guidance otherwise require their explicit
 opt-in flags.
 
@@ -394,7 +395,8 @@ For setup failures, inspect Appium logs, confirm the selected Xcode with
 `xcode-select -p`, and list installed simulators with `uiautomation devices`. Inspect
 live accessibility controls when locators change; increasing waits cannot repair an
 incorrect locator. After an iOS update, `uiautomation locators` reports every renamed
-control at once.
+control at once, and `uiautomation compare` shows what changed between the two runtimes
+(see [reporting](docs/reporting.md#compare-ios-runtimes)).
 
 ```bash
 uv run ruff format .
