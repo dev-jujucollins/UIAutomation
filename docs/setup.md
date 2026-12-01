@@ -105,6 +105,7 @@ shutting down simulators, starting Appium, or installing dependencies. It report
 - Device Hub availability, with `DEVELOPER_DIR` respected when set.
 - Available iPhone simulators, including runtime, state, and UDID.
 - The simulator selected by the same preference and exact-filter rules as pytest.
+- Unusable simulator runtimes, and whether macOS is re-mounting runtimes right now.
 - Appium and installed XCUITest driver versions.
 - The server's `/status` response, requiring an explicit `value.ready: true`.
 
@@ -198,6 +199,31 @@ servers still build WebDriverAgent during session start and may need `--timeout=
   access its configured `APPIUM_HOME` (normally `~/.appium`).
 - **Server not ready:** Check its host, port, base path, and server logs. A generic
   HTTP 200 page is insufficient; it must return Appium's readiness payload.
+- **Runs fail after a macOS or Xcode update:** see the next section.
+
+## After a macOS or Xcode update
+
+The first time anything uses a simulator after a macOS update, macOS re-mounts its
+simulator runtimes. While it does, CoreSimulator shuts down booted simulators ("a path
+is on an unmounting volume") and briefly reports runtimes as unavailable ("The iOS 27.2
+simulator runtime is not available"), so a run started then fails part-way through.
+On December 1, 2026 this took about ten minutes after the first run started.
+
+Both suites wait for it before starting: simulator runs (`uiautomation run`, direct
+pytest with `--run-integration`, `uiautomation swift` and `swift/run-tests.sh`) hold
+until the runtime is available and macOS has logged no runtime mounting for a minute.
+That check takes about two seconds when nothing is happening. To wait by hand:
+
+```bash
+uv run uiautomation wait-for-simulators --platform-version 27.2
+```
+
+`UIAUTOMATION_SIMULATOR_WAIT` sets the longest wait in seconds (default 600); `0`
+turns it off. A run that still hits one of these errors names it as a simulator
+problem in `run.json` (`simulator_problem`), the email and the Swift report.
+
+Unusable runtimes make the re-mount slower, because macOS retries them. `uiautomation
+doctor` lists them; delete them with `xcrun simctl runtime delete <identifier>`.
 
 ## Observed host configuration
 

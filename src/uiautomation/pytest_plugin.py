@@ -45,6 +45,7 @@ from uiautomation.utils.simulator_control import (
     set_ui_setting,
     stop_stray_wda,
 )
+from uiautomation.utils.simulator_health import wait_for_simulators
 from uiautomation.utils.ui_snapshots import save_snapshot
 from uiautomation.utils.wda_setup import (
     ensure_prebuilt_wda,
@@ -167,7 +168,7 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Assign a unique artifact location without touching the device."""
+    """Assign a unique artifact location; simulator runs first wait for runtimes to settle."""
     if config.getoption("--udid") and any(map(config.getoption, DISPLAY_SETTINGS.values())):
         raise pytest.UsageError("--appearance and --content-size need a simulator, not --udid")
     if config.getoption("--run-integration") and config.getoption("numprocesses", default=0):
@@ -206,6 +207,25 @@ def pytest_configure(config: pytest.Config) -> None:
     config.stash[RUN_REPORT] = recorder
     config.pluginmanager.register(recorder, "uiautomation-run-report")
     terminal_output.register(config)
+    _wait_for_simulators(config)
+
+
+def _wait_for_simulators(config: pytest.Config) -> None:
+    """Hold a simulator run while macOS re-mounts runtimes, as it does after an update.
+
+    Runs once, before xdist starts workers, so the wait is shared and a failure is a
+    clean usage error rather than a worker crash.
+    """
+    if (
+        not config.getoption("--run-integration")
+        or config.getoption("--udid")
+        or hasattr(config, "workerinput")
+    ):
+        return
+    try:
+        wait_for_simulators(config.getoption("--platform-version"))
+    except RuntimeError as error:
+        raise pytest.UsageError(str(error)) from error
 
 
 @pytest.hookimpl(hookwrapper=True)

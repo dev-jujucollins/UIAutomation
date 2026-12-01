@@ -143,6 +143,11 @@ def render_report(
     parts.append(
         f'<div class="tile"><b>{format_duration(duration)}</b><span>Duration</span></div></div>'
     )
+    if manifest.get("simulator_problem"):
+        parts.append(
+            '<div class="card failure" style="margin-top:20px"><h3>Simulator problem</h3>'
+            f'<div class="reason">{escape(str(manifest["simulator_problem"]))}</div></div>'
+        )
     if not tests:
         parts.append(
             '<div class="card failure" style="margin-top:20px"><h3>No tests ran</h3>'
@@ -240,6 +245,12 @@ def render_email_html(manifest: dict[str, Any], tests: list[SwiftTest], label: s
         f"{' · '.join(escape(fact) for fact in _facts(manifest, label))}</p>",
         '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>',
     ]
+    if manifest.get("simulator_problem"):
+        rows.insert(
+            -1,
+            '<p style="margin:0 0 14px;padding:10px 12px;background:#fdecea;border-radius:6px">'
+            f"<strong>Simulator problem:</strong> {escape(str(manifest['simulator_problem']))}</p>",
+        )
     for key, text in _LABELS.items():
         rows.append(f"<td {cell}><strong>{counts[key]}</strong> {text.lower()}</td>")
     rows.append(f"<td {cell}><strong>{duration}</strong> total</td></tr></table>")

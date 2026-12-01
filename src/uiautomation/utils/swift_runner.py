@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -18,6 +19,12 @@ from uiautomation.utils.email_reporting import (
     send_summary,
 )
 from uiautomation.utils.run_reporting import working_tree_dirty
+from uiautomation.utils.simulator_health import (
+    TIMEOUT_VARIABLE,
+    simulator_problem,
+    simulator_version,
+    wait_for_simulators,
+)
 from uiautomation.utils.swift_report import render_email_html, render_report
 from uiautomation.utils.xcodebuild_output import XcodebuildProgress
 from uiautomation.utils.xcresult import (
@@ -117,6 +124,18 @@ def _load_screenshots(bundle: Path, folder: Path, tests: list[SwiftTest]) -> dic
         return {}
 
 
+def _wait_for_simulators(os_version: str | None, udid: str | None) -> str | None:
+    """Wait out runtime re-mounts before xcodebuild starts; returns an error, if any."""
+    try:
+        version = simulator_version(udid) if udid else os_version
+        wait_for_simulators(version)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None  # simctl itself failed; xcodebuild reports the real problem
+    except RuntimeError as error:
+        return str(error)
+    return None
+
+
 def _execute(command: list[str], log: Path, *, verbose: bool = False) -> int:
     """Run the script, keeping xcodebuild's full output in ``log``.
 
@@ -136,6 +155,8 @@ def _execute(command: list[str], log: Path, *, verbose: bool = False) -> int:
             text=True,
             errors="replace",
             bufsize=1,
+            # This runner already waited for simulators; the script needn't again.
+            env={**os.environ, TIMEOUT_VARIABLE: "0"},
         )
         try:
             for line in process.stdout or ():
@@ -212,6 +233,9 @@ def run_swift(
     if not script.is_file():
         print(f"{RUN_SCRIPT} not found; run this from the repository root.", file=sys.stderr)
         return 127
+    if (problem := _wait_for_simulators(os_version, udid)) is not None:
+        print(problem, file=sys.stderr)
+        return 1
     run_id = uuid4().hex
     root = artifacts.resolve() / f"local-{uuid4().hex}"
     run_dir = root / run_id
@@ -264,6 +288,11 @@ def run_swift(
             },
             environment=collect_environment(repository),
         )
+        problem = simulator_problem(
+            message for test in results if test.outcome == "failed" for message in test.messages
+        )
+        if problem:
+            manifest["simulator_problem"] = problem
         (run_dir / "run.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         screenshots = _load_screenshots(bundle, run_dir / "screenshots", results)
         report = render_report(manifest, results, label, screenshots, str(bundle)).encode()

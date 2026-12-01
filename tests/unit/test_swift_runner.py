@@ -197,3 +197,21 @@ def test_cli_accepts_both_option_spellings_and_xcodebuild_passthrough(monkeypatc
     }
     with pytest.raises(SystemExit):
         cli.main(["swift", "--email", "--email-preview"])
+
+
+def test_simulators_not_settling_stops_before_xcodebuild(swift_run, monkeypatch, capsys) -> None:
+    def not_ready(version):
+        raise RuntimeError(f"Simulators still not ready after 600s ({version})")
+
+    monkeypatch.setattr(swift_runner, "wait_for_simulators", not_ready)
+    assert swift_runner.run_swift([], Path("artifacts"), os_version="27.3") == 1
+    assert "not ready after 600s (27.3)" in capsys.readouterr().err
+    swift_run.run.assert_not_called()
+
+
+def test_runner_waits_for_the_simulators_own_runtime(swift_run, monkeypatch) -> None:
+    waited = []
+    monkeypatch.setattr(swift_runner, "simulator_version", lambda udid: "27.3")
+    monkeypatch.setattr(swift_runner, "wait_for_simulators", waited.append)
+    swift_runner.run_swift([], Path("artifacts"), udid="ABC")
+    assert waited == ["27.3"]

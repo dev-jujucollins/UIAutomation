@@ -396,7 +396,9 @@ uv run pytest --run-integration scripts/inspect_locators.py -v -k calendar --tim
 For setup failures, inspect Appium logs, confirm the selected Xcode with
 `xcode-select -p`, and list installed simulators with `uiautomation devices`. Inspect
 live accessibility controls when locators change; increasing waits cannot repair an
-incorrect locator. After an iOS update, `uiautomation locators` reports every renamed
+incorrect locator. If runs fail part-way after a macOS or Xcode update, see
+[After a macOS or Xcode update](docs/setup.md#after-a-macos-or-xcode-update). After an
+iOS update, `uiautomation locators` reports every renamed
 control at once, and `uiautomation compare` shows what changed between the two runtimes
 (see [reporting](docs/reporting.md#compare-ios-runtimes)).
 
