@@ -59,9 +59,11 @@ Photos lifecycle leaves its deleted photo in the passcode-locked Recently Delete
 album, so run it only on a disposable simulator. Other apps listed in `SystemApps`
 have bundle identifiers, not test suites.
 
-Flows were exercised on an English iOS 27.2 iPhone 18 Pro simulator. Locators and
-seed-data assumptions are runtime-specific; installed older runtimes are not a
-guarantee that these app flows will pass. The iPhone Duo simulator is not yet
+Flows were exercised on an English iOS 27.2 iPhone 18 Pro simulator. On the iOS 27.3
+beta (24C5049d), the smoke tests and the Settings and Calendar tests also pass; 27.3
+hides the Settings list container and drops Calendar's `current-day` label, and both
+suites handle either version. Locators and seed-data assumptions are runtime-specific;
+installed older runtimes are not a guarantee that these app flows will pass. The iPhone Duo simulator is not yet
 automatable: on Xcode 27.2 every element reports itself as not visible.
 
 ## Requirements
