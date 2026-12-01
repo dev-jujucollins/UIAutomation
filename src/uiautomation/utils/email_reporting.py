@@ -163,6 +163,8 @@ def render_summary(
         lines.append("No run manifest available. Test startup or collection may have failed.")
     else:
         lines.append(f"Run: {manifest.get('run_id', 'unknown')}")
+        if manifest.get("simulator_problem"):
+            lines.append(f"Simulator problem: {manifest['simulator_problem']}")
         summary = manifest.get("summary", {})
         if summary:
             lines.append(

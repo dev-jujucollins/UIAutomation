@@ -20,6 +20,8 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.setenv("DEVELOPER_DIR", str(developer))
     monkeypatch.setattr(doctor.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(doctor, "get_appium_executable", lambda: "/bin/appium")
+    monkeypatch.setattr(doctor, "unusable_runtimes", lambda: [])
+    monkeypatch.setattr(doctor, "remounting", lambda: False)
     outputs = {
         ("node", "--version"): "v26.10.0",
         ("xcode-select", "-p"): str(developer),
@@ -275,4 +277,20 @@ def test_wda_build_check_never_fails_the_doctor(outcome, status) -> None:
         doctor._check_wda_build(report)
     (check,) = report.checks
     assert (check.name, check.status) == ("WebDriverAgent build", status)
+    assert report.ok
+
+
+def test_unusable_and_remounting_runtimes_warn_without_failing(
+    environment: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        doctor, "unusable_runtimes", lambda: ["18.5 (22F77): Missing Signature [DA5E]"]
+    )
+    monkeypatch.setattr(doctor, "remounting", lambda: True)
+    report = doctor.diagnose_environment()
+    runtimes = [check for check in report.checks if check.name == "Simulator runtimes"]
+    assert [check.status for check in runtimes] == ["warn", "warn"]
+    assert (
+        "Missing Signature" in runtimes[0].detail and "simctl runtime delete" in runtimes[0].remedy
+    )
     assert report.ok

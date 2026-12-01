@@ -192,3 +192,13 @@ def test_summary_wording_can_describe_another_runner() -> None:
     # The defaults are unchanged for pytest runs.
     _, default = render_summary("smoke", 0, 12.0, None)
     assert "Pytest exit status: 0" in default and "Appium logs remain on the Mac." in default
+
+
+def test_summary_names_a_simulator_problem() -> None:
+    manifest = {
+        "run_id": "r",
+        "summary": {"failed": 1},
+        "simulator_problem": "The Mac's simulator service failed.",
+    }
+    _, body = render_summary("smoke", 1, 3.0, manifest)
+    assert "Simulator problem: The Mac's simulator service failed." in body

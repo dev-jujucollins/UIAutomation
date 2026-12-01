@@ -12,6 +12,8 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
+from uiautomation.utils.simulator_health import simulator_problem
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -195,6 +197,10 @@ class RunReport:
 
     def pytest_runtest_logreport(self, report: Any) -> None:
         """Preserve all phases; teardown failures must remain visible."""
+        if report.outcome == "failed" and "simulator_problem" not in self.manifest:
+            problem = simulator_problem([str(getattr(report, "longreprtext", ""))])
+            if problem:
+                self.manifest["simulator_problem"] = problem
         self.manifest["results"].append(
             {
                 "nodeid": report.nodeid,

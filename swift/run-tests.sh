@@ -65,6 +65,13 @@ else
   destination="platform=iOS Simulator,name=$device,OS=$os"
 fi
 
+# After a macOS update, macOS re-mounts simulator runtimes on first use and can shut a
+# simulator down mid-run; wait for that first. UIAUTOMATION_SIMULATOR_WAIT=0 skips it.
+if [[ "${UIAUTOMATION_SIMULATOR_WAIT:-}" != "0" ]] && command -v uv > /dev/null; then
+  if [[ -n "$udid" ]]; then target=(--udid "$udid"); else target=(--platform-version "$os"); fi
+  (cd .. && uv run --quiet uiautomation wait-for-simulators "${target[@]}") || exit 1
+fi
+
 args=(test -project UIAutomationSwift.xcodeproj -scheme UIAutomationUITests
       -destination "$destination")
 [[ -n "$plan" ]] && args+=(-testPlan "$plan")

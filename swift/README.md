@@ -99,6 +99,10 @@ After adding or renaming a Swift file, run `xcodegen generate`.
   bounds first.
 - **`appears(timeout:)`, not `waitForExistence`.** The built-in wait spends about a
   second even when the element is already there.
+- **Simulator runtimes after a macOS update.** `run-tests.sh` first runs
+  `uiautomation wait-for-simulators` (when `uv` is installed), so it waits while macOS
+  re-mounts runtimes instead of failing mid-run. `UIAUTOMATION_SIMULATOR_WAIT=0` skips
+  it; see [setup](../docs/setup.md#after-a-macos-or-xcode-update).
 - **Photos import** asks for permission to add to the library on every run; the helper
   resets the answer first and taps Allow.
 

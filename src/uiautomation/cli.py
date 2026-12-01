@@ -25,6 +25,11 @@ from uiautomation.utils.simulator_control import (
     select_simulator,
     version_key,
 )
+from uiautomation.utils.simulator_health import (
+    POLL_SECONDS,
+    simulator_version,
+    wait_for_simulators,
+)
 from uiautomation.utils.swift_runner import run_swift
 
 _VALUE_OPTIONS = {
@@ -221,6 +226,20 @@ def main(argv: list[str] | None = None) -> int:
         "--email-preview", action="store_true", help="Write the email and report without sending"
     )
     swift.add_argument("--email-config", type=Path, default=Path("email.local"))
+    settle = commands.add_parser(
+        "wait-for-simulators",
+        help="Wait until macOS has finished re-mounting simulator runtimes (after an update)",
+    )
+    settle_target = settle.add_mutually_exclusive_group()
+    settle_target.add_argument(
+        "--platform-version", "--os", dest="platform_version", help="iOS runtime to wait for"
+    )
+    settle_target.add_argument("--udid", help="Simulator whose runtime to wait for")
+    settle.add_argument(
+        "--timeout",
+        type=float,
+        help="Seconds to wait at most (default: $UIAUTOMATION_SIMULATOR_WAIT or 600)",
+    )
     history = commands.add_parser("history", help="Compare completed run manifests")
     history.add_argument("--artifacts-dir", type=Path, default=Path("artifacts"))
     history.add_argument("--limit", type=int, default=10)
@@ -320,6 +339,16 @@ def main(argv: list[str] | None = None) -> int:
             if args.json
             else format_history(history_report, args.limit, args.flaky)
         )
+        return 0
+    if args.command == "wait-for-simulators":
+        try:
+            version = simulator_version(args.udid) if args.udid else args.platform_version
+            waited = wait_for_simulators(version, timeout=args.timeout)
+        except RuntimeError as error:
+            print(error, file=sys.stderr)
+            return 1
+        if waited < POLL_SECONDS:  # a longer wait already reported "ready after ..."
+            print("Simulators are ready.")
         return 0
     if args.command == "compare":
         if args.limit < 1:

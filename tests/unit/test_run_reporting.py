@@ -166,3 +166,27 @@ def test_report_write_failure_does_not_fail_test(tmp_path: Path, caplog) -> None
     report.enabled = True
     report.write()
     assert "Unable to save run manifest" in caplog.text
+
+
+def test_simulator_service_failures_are_named_in_the_manifest(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(run_reporting, "collect_environment", lambda *_: {})
+    report = RunReport(tmp_path / "run-id", tmp_path, False, {"kind": "simulator"})
+    session = SimpleNamespace(config=SimpleNamespace(option=SimpleNamespace(collectonly=False)))
+    report.pytest_sessionstart(session)
+    for text in (
+        "AssertionError: Back button missing",
+        "The iOS 27.2 simulator runtime is not available.",
+    ):
+        report.pytest_runtest_logreport(
+            SimpleNamespace(
+                nodeid="test_a",
+                when="call",
+                outcome="failed",
+                duration=1.0,
+                user_properties=[],
+                longreprtext=text,
+            )
+        )
+    report.pytest_sessionfinish(session, 1)
+    manifest = json.loads((report.root / "run.json").read_text())
+    assert "simulator runtime is not available" in manifest["simulator_problem"]

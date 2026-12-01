@@ -21,6 +21,7 @@ from uiautomation.utils.simulator_control import (
     get_preferred_simulator,
     list_available_simulators,
 )
+from uiautomation.utils.simulator_health import remounting, unusable_runtimes
 from uiautomation.utils.wda_setup import has_prebuilt_wda
 
 
@@ -280,10 +281,41 @@ def diagnose_environment(
         )
     _check_xcode(report, headless)
     _check_simulators(report, device_name, platform_version)
+    _check_runtimes(report)
     _check_appium(report, run_driver_doctor)
     _check_wda_build(report)
     _check_server(report, server_url, require_server)
     return report
+
+
+def _check_runtimes(report: DoctorReport) -> None:
+    """Warn about runtime states that make simulators fail part-way through a run."""
+    try:
+        unusable = unusable_runtimes()
+        busy = remounting()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return  # the Simulator check already reports a broken simulator service
+    if unusable:
+        report.checks.append(
+            DoctorCheck(
+                "Simulator runtimes",
+                "warn",
+                "Unusable: " + "; ".join(unusable),
+                "macOS retries these after every update, which can shut simulators down "
+                "mid-run. Delete them: xcrun simctl runtime delete <identifier>.",
+            )
+        )
+    if busy:
+        report.checks.append(
+            DoctorCheck(
+                "Simulator runtimes",
+                "warn",
+                "macOS is re-mounting simulator runtimes.",
+                "Runs wait for this automatically; `uiautomation wait-for-simulators` waits now.",
+            )
+        )
+    if not unusable and not busy:
+        report.checks.append(DoctorCheck("Simulator runtimes", "pass", "All usable and settled"))
 
 
 def _check_wda_build(report: DoctorReport) -> None:
