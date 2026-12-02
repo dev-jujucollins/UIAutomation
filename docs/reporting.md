@@ -91,9 +91,9 @@ When a new iOS version arrives, run the same suites on a simulator for each runt
 then compare them:
 
 ```bash
-uv run uiautomation locators  --device-name "iPhone 18 Pro" --platform-version 27.3
-uv run uiautomation smoke     --device-name "iPhone 18 Pro" --platform-version 27.3
-uv run uiautomation snapshots --device-name "iPhone 18 Pro" --platform-version 27.3
+uv run uiautomation locators  --device "iPhone 18 Pro" --os 27.3
+uv run uiautomation smoke     --device "iPhone 18 Pro" --os 27.3
+uv run uiautomation snapshots --device "iPhone 18 Pro" --os 27.3
 # ...and the same on 27.2 if it has no recent runs, then:
 uv run uiautomation compare --from 27.2 --to 27.3 --device "iPhone 18 Pro"
 uv run uiautomation compare --from 27.2 --to 27.3 --json

@@ -27,7 +27,7 @@ the [Maps](maps-testing.md), [Messages](messages-testing.md), and
 
 ```bash
 uv run uiautomation devices
-uv run uiautomation devices --device-name "iPhone Air" --json
+uv run uiautomation devices --device "iPhone Air" --json
 ```
 
 Lists available iPhone simulators by runtime, marks the one a run would use, and says why.
@@ -58,7 +58,7 @@ Page objects that read lower rows scroll to them first (for example
 
 ```bash
 uv run uiautomation all -n 2
-uv run uiautomation smoke -n 2 --device-name "iPhone 18 Pro Max"
+uv run uiautomation smoke -n 2 --device "iPhone 18 Pro Max"
 ```
 
 Each pytest-xdist worker gets its own simulator, Appium server, and WebDriverAgent copy:
@@ -94,7 +94,7 @@ simulator.
 
 ```bash
 uv run uiautomation doctor
-uv run uiautomation doctor --device-name "iPhone 18 Pro"
+uv run uiautomation doctor --device "iPhone 18 Pro"
 uv run uiautomation doctor --headless-simulator --json
 ```
 
@@ -215,7 +215,7 @@ until the runtime is available and macOS has logged no runtime mounting for a mi
 That check takes about two seconds when nothing is happening. To wait by hand:
 
 ```bash
-uv run uiautomation wait-for-simulators --platform-version 27.2
+uv run uiautomation wait-for-simulators --os 27.2
 ```
 
 `UIAUTOMATION_SIMULATOR_WAIT` sets the longest wait in seconds (default 600); `0`

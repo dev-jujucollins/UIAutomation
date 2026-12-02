@@ -5,7 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import asdict
+import textwrap
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from uiautomation.utils.doctor import diagnose_environment, format_report
@@ -19,7 +20,10 @@ from uiautomation.utils.run_history import (
     rerun_options,
     summarize_history,
 )
+from uiautomation.utils.selection import APPS, split_python_targets, swift_targets
 from uiautomation.utils.simulator_control import (
+    APPEARANCES,
+    CONTENT_SIZES,
     SimulatorDevice,
     list_available_simulators,
     select_simulator,
@@ -32,72 +36,246 @@ from uiautomation.utils.simulator_health import (
 )
 from uiautomation.utils.swift_runner import run_swift
 
-_VALUE_OPTIONS = {
-    "--device-name": "Exact simulator or physical-device name",
-    "--platform-version": "Exact iOS runtime version",
-    "--appium-server": "Appium server URL",
-    "--udid": "Physical device identifier",
-    "--team-id": "Signing team for physical-device WebDriverAgent",
-    "--timeout": "Per-test timeout in seconds (pytest default: 120)",
-    "--appearance": "Simulator appearance for the run: light or dark (restored afterwards)",
-    "--content-size": "Dynamic Type size, e.g. accessibility-extra-extra-extra-large",
-}
-_FLAG_OPTIONS = {
-    "--headless-simulator": "Skip opening Device Hub",
-    "--restart-simulator": "Restart the simulator during session setup",
-    "--no-reset": "Preserve app/device state between sessions",
-    "--skip-simulator-state-reset": "Skip session-level simulator state reset",
-    "--run-integration": "Enable device tests (automatic for device presets)",
-    "--run-diagnostics": "Include environment-dependent diagnostics",
-    "--run-lifecycle": "Include owned-data tests on an explicitly named simulator",
-    "--run-maps-navigation": "Include Maps guidance on an explicitly named simulator",
-}
+# Help groups, in the order --help shows them.
+CHOOSE = "Choose tests"
+TARGET = "Device"
+OPT_IN = "Opt-in tests"
+SIMULATOR = "Simulator"
+OUTPUT = "Output and reports"
 
 
-def _add_run_options(parser: argparse.ArgumentParser) -> None:
-    """Share reporting and common pytest options across direct and legacy commands."""
-    parser.add_argument("--artifacts-dir", type=Path, default=Path("artifacts"))
-    delivery = parser.add_mutually_exclusive_group()
-    delivery.add_argument("--email", action="store_true", help="Send summary and HTML report")
-    delivery.add_argument(
-        "--email-preview", action="store_true", help="Generate HTML and preview without sending"
+@dataclass(frozen=True)
+class _Option:
+    """A test-run option and the pytest option it becomes."""
+
+    flag: str
+    pytest: str
+    help: str
+    group: str | None  # None: accepted, but not shown in --help
+    aliases: tuple[str, ...] = ()  # older spellings, accepted but not shown
+    metavar: str | None = None  # None: a switch that takes no value
+    choices: tuple[str, ...] | None = None
+
+    @property
+    def dest(self) -> str:
+        return self.pytest.lstrip("-").replace("-", "_")
+
+
+_OPTIONS: tuple[_Option, ...] = (
+    _Option(
+        "--device",
+        "--device-name",
+        'Simulator or device name, e.g. "iPhone 18 Pro" (default: see `uiautomation devices`)',
+        TARGET,
+        ("--device-name",),
+        "NAME",
+    ),
+    _Option(
+        "--os",
+        "--platform-version",
+        "iOS version, e.g. 27.3 (default: see `uiautomation devices`)",
+        TARGET,
+        ("--platform-version",),
+        "VERSION",
+    ),
+    _Option(
+        "--udid",
+        "--udid",
+        "Run on this physical device instead of a simulator (needs --team-id)",
+        TARGET,
+        metavar="UDID",
+    ),
+    _Option(
+        "--team-id",
+        "--team-id",
+        "Apple Developer team that signs WebDriverAgent for --udid",
+        TARGET,
+        metavar="TEAM",
+    ),
+    _Option(
+        "--appium-server",
+        "--appium-server",
+        "Appium server URL (default: http://localhost:4723, started if needed)",
+        TARGET,
+        metavar="URL",
+    ),
+    _Option(
+        "--timeout",
+        "--timeout",
+        "Time limit per test, in seconds (default: 120)",
+        OUTPUT,
+        metavar="SECONDS",
+    ),
+    _Option(
+        "--appearance",
+        "--appearance",
+        "Run in light or dark mode; the original is restored afterwards",
+        SIMULATOR,
+        choices=APPEARANCES,
+    ),
+    _Option(
+        "--content-size",
+        "--content-size",
+        "Run at this text size, e.g. accessibility-extra-extra-extra-large; "
+        "the original is restored afterwards",
+        SIMULATOR,
+        metavar="SIZE",
+        choices=CONTENT_SIZES,
+    ),
+    _Option(
+        "--headless-simulator",
+        "--headless-simulator",
+        "Don't open Device Hub (the Simulator window)",
+        SIMULATOR,
+    ),
+    _Option(
+        "--restart-simulator",
+        "--restart-simulator",
+        "Restart the simulator first, to recover a stuck one",
+        SIMULATOR,
+    ),
+    _Option(
+        "--no-reset",
+        "--no-reset",
+        "Keep app data, permissions and simulator state between sessions",
+        SIMULATOR,
+    ),
+    _Option(
+        "--skip-simulator-state-reset",
+        "--skip-simulator-state-reset",
+        "Don't close apps and reset privacy prompts before the run",
+        SIMULATOR,
+    ),
+    _Option(
+        "--lifecycle",
+        "--run-lifecycle",
+        "Include tests that create and delete their own data "
+        "(use a disposable simulator, named with --device)",
+        OPT_IN,
+        ("--run-lifecycle",),
+    ),
+    _Option(
+        "--maps-navigation",
+        "--run-maps-navigation",
+        "Include Maps turn-by-turn guidance (name the simulator with --device)",
+        OPT_IN,
+        ("--run-maps-navigation",),
+    ),
+    _Option(
+        "--diagnostics",
+        "--run-diagnostics",
+        "Include locator, accessibility-label and snapshot diagnostics",
+        OPT_IN,
+        ("--run-diagnostics",),
+    ),
+    # Device presets set it already; kept for scripts that pass it.
+    _Option("--run-integration", "--run-integration", "", None),
+)
+
+_TARGETS_HELP = (
+    f"Apps to test ({', '.join(APPS)}) or pytest test IDs, e.g. "
+    "tests/integration/test_maps.py::test_search (default: the whole suite)"
+)
+
+
+def _groups(parser: argparse.ArgumentParser, *titles: str) -> dict[str, argparse._ArgumentGroup]:
+    return {title: parser.add_argument_group(title) for title in titles}
+
+
+def _add_reporting(group: argparse._ArgumentGroup) -> None:
+    group.add_argument(
+        "--artifacts-dir",
+        type=Path,
+        default=Path("artifacts"),
+        metavar="DIR",
+        help="Where each run's folder goes (default: artifacts)",
     )
-    parser.add_argument("--email-config", type=Path, default=Path("email.local"))
-    for option, help_text in _VALUE_OPTIONS.items():
-        parser.add_argument(option, help=help_text)
-    for option, help_text in _FLAG_OPTIONS.items():
-        parser.add_argument(option, action="store_true", help=help_text)
-    parser.add_argument(
+    delivery = group.add_mutually_exclusive_group()
+    delivery.add_argument(
+        "--email", action="store_true", help="Email the summary and HTML report afterwards"
+    )
+    delivery.add_argument(
+        "--email-preview",
+        action="store_true",
+        help="Write the email and report without sending them",
+    )
+    group.add_argument(
+        "--email-config",
+        type=Path,
+        default=Path("email.local"),
+        metavar="FILE",
+        help="SMTP settings for --email (default: email.local; see docs/reporting.md)",
+    )
+
+
+def _add_run_options(parser: argparse.ArgumentParser, *, apps_only: bool = False) -> None:
+    """Options shared by every pytest command, grouped the way --help shows them."""
+    groups = _groups(parser, CHOOSE, TARGET, OPT_IN, SIMULATOR, OUTPUT)
+    groups[CHOOSE].add_argument(
+        "targets",
+        nargs="*",
+        metavar="APP" if apps_only else "APP_OR_TEST",
+        help=f"Only these apps' failures ({', '.join(APPS)})" if apps_only else _TARGETS_HELP,
+    )
+    groups[CHOOSE].add_argument(
+        "-k", dest="keyword", metavar="EXPR", help="Only tests whose names match (pytest -k)"
+    )
+    groups[CHOOSE].add_argument(
+        "-m", dest="markexpr", metavar="EXPR", help="Only tests with these markers (pytest -m)"
+    )
+    for option in _OPTIONS:
+        target = groups[option.group] if option.group else parser
+        settings: dict = {"dest": option.dest}
+        if option.metavar is None and option.choices is None:
+            settings["action"] = "store_true"
+        else:
+            settings.update(metavar=option.metavar, choices=option.choices)
+        target.add_argument(
+            option.flag, help=option.help if option.group else argparse.SUPPRESS, **settings
+        )
+        for alias in option.aliases:
+            parser.add_argument(alias, help=argparse.SUPPRESS, **settings)
+    groups[SIMULATOR].add_argument(
         "-n",
         dest="workers",
-        help="Parallel workers; each simulator worker gets its own simulator and ports",
+        metavar="N",
+        help="Run on N simulators at once; each worker gets its own copy",
     )
-    parser.add_argument("-m", dest="markexpr", help="Filter tests by pytest marker expression")
-    parser.add_argument("-k", dest="keyword", help="Filter tests by pytest name expression")
-    parser.add_argument("-v", action="count", default=0, help="Increase pytest verbosity")
-    parser.add_argument("-q", action="count", default=0, help="Reduce pytest verbosity")
-    parser.add_argument(
-        "pytest_args", nargs=argparse.REMAINDER, help="Other pytest options after --"
-    )
+    groups[OUTPUT].add_argument("-v", action="count", default=0, help="More output (repeatable)")
+    groups[OUTPUT].add_argument("-q", action="count", default=0, help="Less output (repeatable)")
+    _add_reporting(groups[OUTPUT])
 
 
 def _forward_options(args: argparse.Namespace) -> list[str]:
-    """Translate common options, preserving explicit pytest overrides after the separator."""
+    """Translate options to pytest's, keeping pass-through options last so they win."""
     forwarded = []
-    for option in _VALUE_OPTIONS:
-        value = getattr(args, option[2:].replace("-", "_"))
-        if value is not None:
-            forwarded.extend([option, value])
-    for option in _FLAG_OPTIONS:
-        if getattr(args, option[2:].replace("-", "_")):
-            forwarded.append(option)
+    for option in _OPTIONS:
+        value = getattr(args, option.dest)
+        if option.metavar is None and option.choices is None:
+            if value:
+                forwarded.append(option.pytest)
+        elif value is not None:
+            forwarded.extend([option.pytest, value])
     for option, value in (("-n", args.workers), ("-m", args.markexpr), ("-k", args.keyword)):
         if value is not None:
             forwarded.extend([option, value])
     forwarded.extend(["-v"] * args.v)
     forwarded.extend(["-q"] * args.q)
-    extra = args.pytest_args
-    return forwarded + (extra[1:] if extra[:1] == ["--"] else extra)
+    for app in getattr(args, "apps", []):
+        forwarded.extend(["--app", app])
+    return forwarded + args.passthrough
+
+
+def _suite_flags(suite: str) -> list[str]:
+    """A preset's switches without its paths and markers, for running named tests."""
+    flags: list[str] = []
+    parts = iter(SUITES[suite])
+    for part in parts:
+        if part == "-m":
+            next(parts, None)
+        elif part.startswith("-"):
+            flags.append(part)
+    return flags
 
 
 def _rerun(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -157,125 +335,268 @@ def format_devices(
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Run a framework command and return its process exit code."""
-    parser = argparse.ArgumentParser(prog="uiautomation", allow_abbrev=False)
-    commands = parser.add_subparsers(dest="command", required=True)
-    descriptions = {
-        "unit": "Run device-free unit tests",
-        "integration": "Run regular device integration tests",
-        "all": "Run unit and regular integration tests",
-        "smoke": "Run quick integration checks",
-        "journey": "Run navigation journeys",
-        "locators": "Report page locators that no longer match anything",
-        "accessibility": "Report visible controls without accessibility labels",
-        "snapshots": "Save each app's main-screen UI for `uiautomation compare`",
-    }
-    for suite in SUITES:
-        direct = commands.add_parser(suite, help=descriptions[suite], allow_abbrev=False)
-        direct.set_defaults(suite=suite)
-        _add_run_options(direct)
-    run = commands.add_parser(
-        "run", help="Compatibility alias: run --suite NAME", allow_abbrev=False
-    )
-    run.add_argument("--suite", choices=tuple(SUITES), default="unit")
-    _add_run_options(run)
-    rerun = commands.add_parser(
-        "rerun", help="Re-run the latest run's failed tests on the same target", allow_abbrev=False
-    )
-    _add_run_options(rerun)
-    swift = commands.add_parser(
-        "swift",
-        help="Run the Swift/XCUITest suite, recorded and reported like a pytest run",
+# Every command, by section, as the overview in `uiautomation --help` lists them.
+_SECTIONS: dict[str, dict[str, str]] = {
+    "Run tests": {
+        "smoke": "Quick check of each app",
+        "integration": "Every regular device test",
+        "journey": "Multi-screen navigation journeys",
+        "unit": "Device-free unit tests",
+        "all": "Unit and integration tests",
+        "swift": "The Swift (XCUITest) suite, recorded and reported the same way",
+        "rerun": "Rerun the latest run's failed tests on the same device",
+    },
+    "After an iOS update": {
+        "locators": "Find page locators that no longer match anything",
+        "accessibility": "Find visible controls without accessibility labels",
+        "snapshots": "Save each app's main screen for `compare`",
+        "compare": "Compare test results and screens between two iOS versions",
+    },
+    "Results and setup": {
+        "history": "Pass/fail history of recent runs (--flaky for flaky tests)",
+        "devices": "List simulators and show which one a run would use",
+        "doctor": "Check that this Mac is ready to run tests",
+        "wait-for-simulators": "Wait for macOS to finish preparing simulators (after an update)",
+    },
+}
+_EXAMPLES = """\
+examples:
+  uiautomation smoke                          quick check on the default simulator
+  uiautomation smoke calendar maps --os 27.3  just Calendar and Maps, on iOS 27.3
+  uiautomation swift calendar --email         the Swift Calendar tests, emailed
+  uiautomation compare --from 27.2 --to 27.3  what changed between two iOS versions
+  uiautomation <command> -h                   one command's options"""
+_SUITE_EXAMPLES = {
+    "smoke": "uiautomation smoke\n  uiautomation smoke calendar --os 27.3",
+    "integration": "uiautomation integration maps reminders\n"
+    "  uiautomation integration --lifecycle --device 'UIAutomation Lifecycle'",
+    "journey": "uiautomation journey safari",
+    "unit": "uiautomation unit\n  uiautomation unit -k snapshot",
+    "all": "uiautomation all --email",
+    "locators": "uiautomation locators --os 27.3",
+    "accessibility": "uiautomation accessibility messages",
+    "snapshots": "uiautomation snapshots --os 27.2 && uiautomation snapshots --os 27.3\n"
+    "  uiautomation compare --from 27.2 --to 27.3",
+}
+_PASSTHROUGH = "Anything after -- goes to {tool} unchanged, e.g. -- {example}"
+
+
+def _overview() -> str:
+    width = max(len(name) for commands in _SECTIONS.values() for name in commands) + 2
+    lines = []
+    for title, commands in _SECTIONS.items():
+        lines.append(f"{title}:")
+        lines += [f"  {name:<{width}}{summary}" for name, summary in commands.items()]
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def _command(commands, name: str, usage: str, epilog: str = "", description: str = ""):
+    summary = next(s[name] for s in _SECTIONS.values() if name in s)
+    return commands.add_parser(
+        name,
+        usage=f"uiautomation {name} {usage}",
+        description=textwrap.fill(f"{summary}. {description}".strip(), 80),
+        epilog=epilog or None,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
     )
-    swift.add_argument(
-        "tests", nargs="*", help="Test classes or Class/testMethod names (default: the plan)"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """The command-line parser, with a sectioned overview and grouped options."""
+    parser = argparse.ArgumentParser(
+        prog="uiautomation",
+        usage="uiautomation <command> [apps or tests] [options]",
+        description=_overview(),
+        epilog=_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
     )
-    swift.add_argument("--plan", help="Test plan: All, Smoke, or Journey")
-    swift.add_argument("--device", "--device-name", dest="device", help="Simulator name")
-    swift.add_argument("--os", "--platform-version", dest="os_version", help="iOS version")
-    swift.add_argument("--udid", help="Exact simulator, instead of --device and --os")
-    swift.add_argument(
-        "--lifecycle",
-        "--run-lifecycle",
-        action="store_true",
-        help="Include owned-data tests (use a disposable simulator)",
+    commands = parser.add_subparsers(
+        dest="command", required=True, metavar="<command>", help=argparse.SUPPRESS
     )
-    swift.add_argument(
-        "--maps-navigation",
-        "--run-maps-navigation",
-        action="store_true",
-        help="Include Maps turn-by-turn guidance",
+    pytest_passthrough = _PASSTHROUGH.format(tool="pytest", example="--maxfail=1")
+    for suite in SUITES:
+        direct = _command(
+            commands,
+            suite,
+            "[APP_OR_TEST ...] [options] [-- PYTEST_ARGS]",
+            f"examples:\n  {_SUITE_EXAMPLES[suite]}\n\n{pytest_passthrough}",
+        )
+        direct.set_defaults(suite=suite)
+        _add_run_options(direct)
+    # Older spelling of the suite commands, kept for scripts: run --suite NAME.
+    run = commands.add_parser("run", allow_abbrev=False)
+    run.add_argument(
+        "--suite",
+        choices=tuple(SUITES),
+        default="unit",
+        help="Suite to run; same as `uiautomation SUITE` (default: unit)",
     )
-    swift.add_argument(
-        "--diagnostics",
-        "--run-diagnostics",
-        action="store_true",
-        help="Include locator-health and accessibility diagnostics",
+    _add_run_options(run)
+    rerun = _command(
+        commands,
+        "rerun",
+        "[APP ...] [options] [-- PYTEST_ARGS]",
+        "examples:\n  uiautomation rerun\n  uiautomation rerun calendar --timeout 300",
+        "Uses the latest run's device and opt-ins; options given here win.",
     )
-    swift.add_argument(
+    _add_run_options(rerun, apps_only=True)
+    _add_swift(commands)
+    _add_tools(commands)
+    return parser
+
+
+def _add_swift(commands) -> None:
+    swift = _command(
+        commands,
+        "swift",
+        "[APP_OR_TEST ...] [options] [-- XCODEBUILD_ARGS]",
+        "examples:\n  uiautomation swift --plan Smoke\n"
+        "  uiautomation swift calendar maps --os 27.3\n"
+        "  uiautomation swift CalendarTests/testTapToday\n\n"
+        + _PASSTHROUGH.format(tool="xcodebuild", example="-parallel-testing-enabled NO"),
+    )
+    groups = _groups(swift, CHOOSE, TARGET, OPT_IN, OUTPUT)
+    groups[CHOOSE].add_argument(
+        "tests",
+        nargs="*",
+        metavar="APP_OR_TEST",
+        help=f"Apps ({', '.join(APPS)}), test classes such as CalendarTests, or "
+        "Class/testMethod names (default: the plan)",
+    )
+    groups[CHOOSE].add_argument(
+        "--plan",
+        type=str.capitalize,
+        choices=("All", "Smoke", "Journey"),
+        help="Test plan to run when no apps or tests are named (default: All)",
+    )
+    groups[TARGET].add_argument(
+        "--device",
+        metavar="NAME",
+        help='Simulator name (default: "iPhone 18 Pro")',
+    )
+    swift.add_argument("--device-name", dest="device", help=argparse.SUPPRESS)
+    groups[TARGET].add_argument(
+        "--os", dest="os_version", metavar="VERSION", help="iOS version (default: 27.2)"
+    )
+    swift.add_argument("--platform-version", dest="os_version", help=argparse.SUPPRESS)
+    groups[TARGET].add_argument(
+        "--udid", metavar="UDID", help="Exact simulator, instead of --device and --os"
+    )
+    for flag, help_text in (
+        (
+            "--lifecycle",
+            "Include tests that create and delete their own data (use a disposable simulator)",
+        ),
+        ("--maps-navigation", "Include Maps turn-by-turn guidance"),
+        ("--diagnostics", "Include locator-health and accessibility-label diagnostics"),
+    ):
+        dest = flag[2:].replace("-", "_")
+        groups[OPT_IN].add_argument(flag, dest=dest, action="store_true", help=help_text)
+        swift.add_argument(
+            f"--run-{flag[2:]}", dest=dest, action="store_true", help=argparse.SUPPRESS
+        )
+    groups[OUTPUT].add_argument(
         "--verbose",
         action="store_true",
-        help="Print xcodebuild's raw output instead of one line per test",
+        help="Show xcodebuild's own output instead of one line per test",
     )
-    swift.add_argument("--artifacts-dir", type=Path, default=Path("artifacts"))
-    swift_delivery = swift.add_mutually_exclusive_group()
-    swift_delivery.add_argument("--email", action="store_true", help="Send summary and HTML report")
-    swift_delivery.add_argument(
-        "--email-preview", action="store_true", help="Write the email and report without sending"
+    _add_reporting(groups[OUTPUT])
+
+
+def _add_target(parser: argparse.ArgumentParser, device_help: str, os_help: str) -> None:
+    """--device and --os, accepting the older --device-name and --platform-version."""
+    parser.add_argument("--device", dest="device_name", metavar="NAME", help=device_help)
+    parser.add_argument("--device-name", dest="device_name", help=argparse.SUPPRESS)
+    parser.add_argument("--os", dest="platform_version", metavar="VERSION", help=os_help)
+    parser.add_argument("--platform-version", dest="platform_version", help=argparse.SUPPRESS)
+
+
+def _add_tools(commands) -> None:
+    artifacts = {
+        "type": Path,
+        "default": Path("artifacts"),
+        "metavar": "DIR",
+        "help": "Folder holding the runs (default: artifacts)",
+    }
+    as_json = {"action": "store_true", "help": "Print JSON instead of text"}
+
+    compare = _command(
+        commands,
+        "compare",
+        "--from VERSION --to VERSION [options]",
+        "examples:\n  uiautomation snapshots --os 27.2 && uiautomation snapshots --os 27.3\n"
+        "  uiautomation compare --from 27.2 --to 27.3 --device 'iPhone 18 Pro'",
+        "Uses the newest result of each test and snapshot of each screen on each version. "
+        "Exits 1 when a test that passed on --from fails on --to.",
     )
-    swift.add_argument("--email-config", type=Path, default=Path("email.local"))
-    settle = commands.add_parser(
-        "wait-for-simulators",
-        help="Wait until macOS has finished re-mounting simulator runtimes (after an update)",
+    compare.add_argument(
+        "--from",
+        dest="before",
+        required=True,
+        metavar="VERSION",
+        help="Earlier iOS version, e.g. 27.2",
     )
-    settle_target = settle.add_mutually_exclusive_group()
-    settle_target.add_argument(
-        "--platform-version", "--os", dest="platform_version", help="iOS runtime to wait for"
+    compare.add_argument(
+        "--to", dest="after", required=True, metavar="VERSION", help="Later iOS version, e.g. 27.3"
     )
-    settle_target.add_argument("--udid", help="Simulator whose runtime to wait for")
-    settle.add_argument(
-        "--timeout",
-        type=float,
-        help="Seconds to wait at most (default: $UIAUTOMATION_SIMULATOR_WAIT or 600)",
+    compare.add_argument("--device", metavar="NAME", help="Only runs on this simulator")
+    compare.add_argument("--device-name", dest="device", help=argparse.SUPPRESS)
+    compare.add_argument("--artifacts-dir", **artifacts)
+    compare.add_argument(
+        "--limit", type=int, default=25, metavar="N", help="Most lines per section (default: 25)"
     )
-    history = commands.add_parser("history", help="Compare completed run manifests")
-    history.add_argument("--artifacts-dir", type=Path, default=Path("artifacts"))
-    history.add_argument("--limit", type=int, default=10)
-    history.add_argument("--json", action="store_true")
+    compare.add_argument("--json", **as_json)
+
+    history = _command(
+        commands,
+        "history",
+        "[options]",
+        "examples:\n  uiautomation history\n  uiautomation history --flaky --runs 20",
+    )
     history.add_argument(
         "--flaky", action="store_true", help="Only tests that both passed and failed"
     )
-    history.add_argument("--runs", type=int, help="Only the most recent N completed runs")
-    compare = commands.add_parser(
-        "compare",
-        help="Compare two iOS runtimes: test outcomes and each screen's UI",
-        description="Uses the newest result of each test and snapshot of each screen "
-        "on each runtime. Exits 1 when a test that passed on --from fails on --to.",
+    history.add_argument(
+        "--runs", type=int, metavar="N", help="Only the most recent N completed runs (default: all)"
     )
-    compare.add_argument("--from", dest="before", required=True, help="Earlier runtime, e.g. 27.2")
-    compare.add_argument("--to", dest="after", required=True, help="Later runtime, e.g. 27.3")
-    compare.add_argument(
-        "--device", "--device-name", dest="device", help="Only runs on this simulator name"
+    history.add_argument(
+        "--limit", type=int, default=10, metavar="N", help="Most tests to list (default: 10)"
     )
-    compare.add_argument("--artifacts-dir", type=Path, default=Path("artifacts"))
-    compare.add_argument("--limit", type=int, default=25, help="Most lines per section")
-    compare.add_argument("--json", action="store_true")
-    devices = commands.add_parser(
-        "devices", help="List simulators and show which one a run would use"
+    history.add_argument("--artifacts-dir", **artifacts)
+    history.add_argument("--json", **as_json)
+
+    devices = _command(
+        commands,
+        "devices",
+        "[options]",
+        "examples:\n  uiautomation devices\n  uiautomation devices --os 27.3",
     )
-    devices.add_argument("--device-name", help="Exact simulator name to resolve")
-    devices.add_argument("--platform-version", help="Exact iOS runtime version to resolve")
-    devices.add_argument("--json", action="store_true", help="Print machine-readable results")
-    doctor = commands.add_parser("doctor", help="Check local simulator test prerequisites")
+    _add_target(devices, "Resolve this simulator name", "Resolve this iOS version")
+    devices.add_argument("--json", **as_json)
+
+    doctor = _command(
+        commands,
+        "doctor",
+        "[options]",
+        "examples:\n  uiautomation doctor\n  uiautomation doctor --os 27.3 --headless-simulator",
+        "Inspects Xcode, simulators, runtimes and Appium without changing anything.",
+    )
+    _add_target(
+        doctor, "Check this simulator (default: the one a run would use)", "Check this iOS version"
+    )
     doctor.add_argument(
-        "--device-name", help="Exact simulator name (default: framework preference)"
+        "--appium-server",
+        default="http://localhost:4723",
+        metavar="URL",
+        help="Appium server URL (default: http://localhost:4723)",
     )
-    doctor.add_argument("--platform-version", help="Exact iOS runtime version")
-    doctor.add_argument("--appium-server", default="http://localhost:4723", help="Appium base URL")
     doctor.add_argument(
-        "--headless-simulator", action="store_true", help="Do not require Device Hub"
+        "--headless-simulator",
+        action="store_true",
+        help="Don't require Device Hub (the Simulator window)",
     )
     doctor.add_argument(
         "--require-server", action="store_true", help="Fail when Appium is not already running"
@@ -283,20 +604,61 @@ def main(argv: list[str] | None = None) -> int:
     doctor.add_argument(
         "--run-driver-doctor",
         action="store_true",
-        help="Opt in to upstream Appium doctor (may apply fixes or start a tunnel; 60s limit)",
+        help="Also run Appium's XCUITest doctor (may apply fixes; one-minute limit)",
     )
-    doctor.add_argument("--json", action="store_true", help="Print machine-readable results")
+    doctor.add_argument("--json", **as_json)
+
+    settle = _command(
+        commands,
+        "wait-for-simulators",
+        "[--os VERSION | --udid UDID] [--timeout SECONDS]",
+        "examples:\n  uiautomation wait-for-simulators --os 27.2",
+        "Test runs do this themselves before starting.",
+    )
+    target = settle.add_mutually_exclusive_group()
+    target.add_argument(
+        "--os",
+        dest="platform_version",
+        metavar="VERSION",
+        help="iOS version to wait for (default: any)",
+    )
+    target.add_argument("--udid", metavar="UDID", help="Simulator whose iOS version to wait for")
+    settle.add_argument("--platform-version", dest="platform_version", help=argparse.SUPPRESS)
+    settle.add_argument(
+        "--timeout",
+        type=float,
+        metavar="SECONDS",
+        help="Longest wait (default: $UIAUTOMATION_SIMULATOR_WAIT or 600)",
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run a framework command and return its process exit code."""
+    parser = build_parser()
     arguments = list(sys.argv[1:] if argv is None else argv)
-    # "swift ... -- <xcodebuild options>": argparse would fold the tail into the test names.
-    swift_extra: list[str] = []
-    if arguments[:1] == ["swift"] and "--" in arguments:
+    # Everything after "--" goes to pytest or xcodebuild; split it off before parsing so
+    # it can't be mistaken for app names or options.
+    passthrough: list[str] = []
+    if "--" in arguments:
         split = arguments.index("--")
-        arguments, swift_extra = arguments[:split], arguments[split + 1 :]
+        arguments, passthrough = arguments[:split], arguments[split + 1 :]
     args = parser.parse_args(arguments)
+    args.passthrough = passthrough
+    if passthrough and args.command not in (*SUITES, "run", "rerun", "swift"):
+        parser.error(f"{args.command} takes no arguments after --")
+    if args.command == "run" or args.command in SUITES or args.command == "rerun":
+        try:
+            args.apps, tests = split_python_targets(args.targets)
+        except ValueError as error:
+            parser.error(str(error))
+        if tests and args.command == "rerun":
+            parser.error("rerun takes app names; it reruns the latest run's failures")
     if args.command == "run" or args.command in SUITES:
         forwarded = _forward_options(args)
         if any(arg == "--artifacts-dir" or arg.startswith("--artifacts-dir=") for arg in forwarded):
             parser.error("Set --artifacts-dir before -- so the runner owns its report directory")
+        # Named tests replace the preset's paths and markers but keep its switches.
+        selection = {"selection": [*tests, *_suite_flags(args.suite)]} if tests else {}
         return run_suite(
             args.suite,
             forwarded,
@@ -304,12 +666,13 @@ def main(argv: list[str] | None = None) -> int:
             args.email,
             args.email_preview,
             args.email_config,
+            **selection,
         )
     if args.command == "rerun":
         return _rerun(args, parser)
     if args.command == "swift":
         return run_swift(
-            args.tests,
+            swift_targets(args.tests),
             args.artifacts_dir,
             plan=args.plan,
             device=args.device,
@@ -321,7 +684,7 @@ def main(argv: list[str] | None = None) -> int:
             email=args.email,
             preview=args.email_preview,
             email_config=args.email_config,
-            extra=swift_extra,
+            extra=passthrough,
             verbose=args.verbose,
         )
     if args.command == "history":
