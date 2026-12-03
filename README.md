@@ -103,13 +103,25 @@ integration journeys excluding saved-data and Maps guidance cases. `locators`,
 Diagnostics, saved-data lifecycle, and Maps guidance otherwise require their explicit
 opt-in flags.
 
-Common options work directly: `--device-name`, `--platform-version`, `--timeout`,
-`--headless-simulator`, `--appearance`, `--content-size`, device/signing options,
-reset and opt-in flags, `-n`, `-m`, `-k`, `-v`, and `-q`. Use `--` for other pytest
-arguments:
+Name apps to run only their tests, in either suite. App names are `settings`,
+`calendar`, `contacts`, `messages`, `maps`, `reminders`, `safari`, `photos` and
+`files`; pytest test IDs work too:
 
 ```bash
-uv run uiautomation integration --email --device-name "iPhone 18 Pro" -- --maxfail=1
+uv run uiautomation smoke calendar maps --os 27.3
+uv run uiautomation locators reminders
+uv run uiautomation integration tests/integration/test_maps.py::test_place_directions_round_trip
+uv run uiautomation swift calendar          # CalendarTests
+```
+
+`uiautomation <command> -h` lists every option, grouped: the device (`--device`,
+`--os`, `--udid`), opt-in tests (`--lifecycle`, `--maps-navigation`,
+`--diagnostics`), simulator state, and output. Both suites use the same names; the
+older `--device-name`, `--platform-version` and `--run-*` spellings still work. Use
+`--` for other pytest arguments:
+
+```bash
+uv run uiautomation integration --email --device "iPhone 18 Pro" -- --maxfail=1
 ```
 
 Runner options such as `--email`, `--email-preview`, `--email-config`, and

@@ -31,6 +31,7 @@ from uiautomation.utils.failure_artifacts import TestTimeout, artifact_links, ca
 from uiautomation.utils.local_site import serve_directory
 from uiautomation.utils.parallel import worker_slot
 from uiautomation.utils.run_reporting import RunReport
+from uiautomation.utils.selection import APPS, apps_of_test
 from uiautomation.utils.simulator_control import (
     APPEARANCES,
     CONTENT_SIZES,
@@ -87,6 +88,13 @@ def pytest_addoption(parser):
     """Add custom command line options."""
     parser.addoption(
         "--run-integration", action="store_true", help="Enable tests using an iOS device"
+    )
+    parser.addoption(
+        "--app",
+        action="append",
+        choices=APPS,
+        default=[],
+        help="Only this app's tests (repeatable)",
     )
     parser.addoption(
         "--run-diagnostics", action="store_true", help="Include environment-dependent diagnostics"
@@ -252,6 +260,7 @@ def pytest_fixture_setup(fixturedef, request):
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Classify tests and exclude device work unless explicitly enabled."""
     selected, deselected = [], []
+    apps = set(config.getoption("--app"))
     for item in items:
         if "integration" in item.path.parts or "scripts" in item.path.parts:
             item.add_marker(pytest.mark.integration)
@@ -264,6 +273,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if (
             item.get_closest_marker("integration") and not config.getoption("--run-integration")
         ) or (item.get_closest_marker("diagnostic") and not config.getoption("--run-diagnostics")):
+            deselected.append(item)
+        elif apps and not apps & apps_of_test(item.path, getattr(item, "originalname", item.name)):
             deselected.append(item)
         else:
             selected.append(item)

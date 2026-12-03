@@ -53,7 +53,8 @@ def test_common_options_forward_without_separator(monkeypatch):
     forwarded = runner.call_args.args[1]
     for option in ("--timeout", "--appium-server", "--udid", "--team-id", "-m", "-k"):
         assert forwarded[forwarded.index(option) + 1] == options[options.index(option) + 1]
-    for option in cli._FLAG_OPTIONS:
+    switches = [o.pytest for o in cli._OPTIONS if o.metavar is None and o.choices is None]
+    for option in switches:
         assert (option in forwarded) == (option in options)
     assert forwarded.count("-v") == 2
     assert runner.call_args.args[3] is False
@@ -117,3 +118,66 @@ def test_workers_option_forwards_to_pytest(monkeypatch):
     monkeypatch.setattr(cli, "run_suite", runner)
     assert cli.main(["integration", "-n", "3", "-m", "smoke"]) == 0
     assert runner.call_args.args[1] == ["-n", "3", "-m", "smoke"]
+
+
+def test_new_option_names_forward_as_pytest_options(monkeypatch):
+    runner = MagicMock(return_value=0)
+    monkeypatch.setattr(cli, "run_suite", runner)
+    new = ["--device", "iPhone 18 Pro", "--os", "27.3", "--lifecycle", "--diagnostics"]
+    assert cli.main(["integration", *new]) == 0
+    assert runner.call_args.args[1] == [
+        "--device-name",
+        "iPhone 18 Pro",
+        "--platform-version",
+        "27.3",
+        "--run-lifecycle",
+        "--run-diagnostics",
+    ]
+
+
+def test_app_names_select_tests_and_ids_replace_the_suite_paths(monkeypatch):
+    runner = MagicMock(return_value=0)
+    monkeypatch.setattr(cli, "run_suite", runner)
+    assert cli.main(["smoke", "Calendar", "maps", "--os", "27.3"]) == 0
+    assert runner.call_args.args[1] == [
+        "--platform-version",
+        "27.3",
+        "--app",
+        "calendar",
+        "--app",
+        "maps",
+    ]
+    assert "selection" not in runner.call_args.kwargs
+    test = "tests/integration/test_maps.py::test_search"
+    assert cli.main(["locators", test]) == 0
+    assert runner.call_args.kwargs["selection"] == [test, "--run-integration", "--run-diagnostics"]
+
+
+@pytest.mark.parametrize(
+    "words", [["calender"], ["rerun", "tests/integration/test_maps.py"], ["devices", "--", "-x"]]
+)
+def test_unknown_apps_and_misplaced_tests_are_rejected(monkeypatch, capsys, words):
+    runner = MagicMock()
+    monkeypatch.setattr(cli, "run_suite", runner)
+    command = words if words[0] in ("rerun", "devices") else ["smoke", *words]
+    with pytest.raises(SystemExit) as error:
+        cli.main(command)
+    assert error.value.code == 2
+    runner.assert_not_called()
+    if words == ["calender"]:
+        assert "'calender' is not an app (settings, calendar" in capsys.readouterr().err
+
+
+def test_overview_groups_commands_and_every_option_is_explained(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    overview = capsys.readouterr().out
+    for section in ("Run tests:", "After an iOS update:", "Results and setup:", "examples:"):
+        assert section in overview
+    parser = cli.build_parser()
+    (commands,) = [a for a in parser._actions if isinstance(a, cli.argparse._SubParsersAction)]
+    listed = {name for section in cli._SECTIONS.values() for name in section}
+    assert listed == set(commands.choices) - {"run"}
+    for name, command in commands.choices.items():
+        for action in command._actions:
+            assert action.help, f"{name} {action.option_strings or action.dest} has no help"

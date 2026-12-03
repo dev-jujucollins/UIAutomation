@@ -487,3 +487,12 @@ def test_runs_afterwards(): pass
     assert details["capture_errors"][0] == "Device capture interrupted by the test timeout"
     # The hung device is not asked for anything else once the timeout fires.
     assert not failure.with_name("page.xml").exists()
+
+
+def test_app_option_keeps_only_that_apps_tests(harness) -> None:
+    harness.makepyfile(
+        test_maps="def test_search(): pass",
+        test_calendar="def test_tap_today(): pass",
+        test_locator_health="def test_maps_home_locators(): pass\ndef test_calendar_home_locators(): pass",
+    )
+    harness.runpytest_subprocess("--app", "maps", "-q").assert_outcomes(passed=2, deselected=2)

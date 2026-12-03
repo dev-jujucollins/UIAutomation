@@ -23,7 +23,7 @@ command reports the server's clock/timezone. Calendar navigation asserts the dis
 date against that value, not merely the presence of a Today button.
 
 ```sh
-uv run uiautomation doctor --device-name "UIAutomation Lifecycle"
+uv run uiautomation doctor --device "UIAutomation Lifecycle"
 uv run pytest --run-integration --run-lifecycle -m lifecycle \
   --device-name "UIAutomation Lifecycle" --timeout=600
 ```

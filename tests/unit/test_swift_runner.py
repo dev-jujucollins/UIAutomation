@@ -215,3 +215,13 @@ def test_runner_waits_for_the_simulators_own_runtime(swift_run, monkeypatch) -> 
     monkeypatch.setattr(swift_runner, "wait_for_simulators", waited.append)
     swift_runner.run_swift([], Path("artifacts"), udid="ABC")
     assert waited == ["27.3"]
+
+
+def test_swift_app_names_become_test_classes(monkeypatch) -> None:
+    run = MagicMock(return_value=0)
+    monkeypatch.setattr(cli, "run_swift", run)
+    argv = ["swift", "calendar", "MapsTests/testSearch", "--plan", "smoke", "--", "-quiet"]
+    assert cli.main(argv) == 0
+    assert run.call_args.args[0] == ["CalendarTests", "MapsTests/testSearch"]
+    assert run.call_args.kwargs["plan"] == "Smoke"
+    assert run.call_args.kwargs["extra"] == ["-quiet"]

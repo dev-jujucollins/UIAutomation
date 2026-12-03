@@ -2,6 +2,7 @@
 # Run the Swift XCUITest suite on a simulator.
 #
 #   ./run-tests.sh                              every test that needs no opt-in
+#   ./run-tests.sh calendar maps                those apps' tests (CalendarTests, MapsTests)
 #   ./run-tests.sh RemindersTests               one test class
 #   ./run-tests.sh MessagesTests/testMessagesHomeIsReady
 #   ./run-tests.sh --plan Smoke                 a test plan (All, Smoke, Journey)
@@ -35,6 +36,15 @@ for argument in "$@"; do
   esac
 done
 
+# "calendar" → CalendarTests, as in `uiautomation swift calendar`; other names pass through.
+app_class() {
+  case "$1" in
+    settings|calendar|contacts|messages|maps|reminders|safari|photos|files)
+      echo "$(tr '[:lower:]' '[:upper:]' <<< "${1:0:1}")${1:1}Tests" ;;
+    *) echo "$1" ;;
+  esac
+}
+
 device="iPhone 18 Pro"
 os="27.2"
 udid=""
@@ -55,7 +65,7 @@ while [[ $# -gt 0 ]]; do
     --diagnostics) export TEST_RUNNER_UIAUTOMATION_RUN_DIAGNOSTICS=1; shift ;;
     --) shift; extra=("$@"); break ;;
     -*) echo "Unknown option: $1" >&2; exit 2 ;;
-    *) selectors+=("-only-testing:UIAutomationUITests/$1"); shift ;;
+    *) selectors+=("-only-testing:UIAutomationUITests/$(app_class "$1")"); shift ;;
   esac
 done
 

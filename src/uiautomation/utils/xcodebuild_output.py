@@ -10,7 +10,7 @@ results, then XCTest's raw lines::
     Settings
       ✓ settings app launches  8.7s
       – locator health  11.6s
-          Diagnostics require UIAUTOMATION_RUN_DIAGNOSTICS=1
+          Diagnostics need --diagnostics (UIAUTOMATION_RUN_DIAGNOSTICS=1)
 
 The full output still goes to ``xcodebuild.log`` in the run folder, and compiler
 errors are shown in full when the build fails.
