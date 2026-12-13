@@ -1,0 +1,38 @@
+name: Swift build
+on:
+  push:
+    branches: [main]
+    paths:
+      - "swift/**"
+      - "tests/integration/fixtures/site/**"
+      - ".github/workflows/swift-build.yml"
+  pull_request:
+    paths:
+      - "swift/**"
+      - "tests/integration/fixtures/site/**"
+      - ".github/workflows/swift-build.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swift-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      # Do not check out pull requests on a self-hosted Mac with a matching label.
+      - name: Require a GitHub-hosted builder
+        if: runner.environment != 'github-hosted'
+        run: exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile the host app and UI tests without booting a device
+        run: >-
+          xcodebuild build-for-testing -project swift/UIAutomationSwift.xcodeproj
+          -scheme UIAutomationUITests -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO

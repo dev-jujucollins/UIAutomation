@@ -18,8 +18,8 @@ from uiautomation.drivers.ios_driver import IOSDriverConfig
 from uiautomation.utils.appium_service import get_appium_executable, is_local_appium_url
 from uiautomation.utils.simulator_control import (
     SimulatorDevice,
-    get_preferred_simulator,
     list_available_simulators,
+    select_simulator,
 )
 from uiautomation.utils.simulator_health import remounting, unusable_runtimes
 from uiautomation.utils.wda_setup import has_prebuilt_wda
@@ -114,7 +114,9 @@ def _check_simulators(
         report.simulators = [
             device for device in list_available_simulators() if device.is_available
         ]
-        report.selected_simulator = get_preferred_simulator(device_name, platform_version)
+        report.selected_simulator, _ = select_simulator(
+            report.simulators, device_name, platform_version
+        )
         selected = report.selected_simulator
         report.checks.append(
             DoctorCheck(

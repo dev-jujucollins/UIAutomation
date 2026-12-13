@@ -31,9 +31,13 @@ uv run uiautomation devices --device "iPhone Air" --json
 ```
 
 Lists available iPhone simulators by runtime, marks the one a run would use, and says why.
-Without options the default is iPhone 18 Pro on its pinned runtime, or on the newest installed
-one. Pass the same `--device-name` / `--platform-version` to any suite command to change the
-target; `devices` resolves them exactly as a run does and exits 1 when nothing matches.
+With no flags, the newest available iOS runtime with a standard iPhone wins,
+including betas. iPhone 18 Pro is preferred on that runtime. A booted older
+simulator does not take precedence. Use `--device "iPhone 18 Pro"` to follow
+that model or `--os 27.2` to target a specific version. Pytest accepts the
+equivalent `--device-name` and `--platform-version` options. `devices` exits 1
+when no simulator matches. Explicitly named workers and custom devices remain
+available. The selector does not install runtimes or create a missing target.
 
 ## Run in dark mode or at a large text size
 
@@ -55,6 +59,20 @@ Page objects that read lower rows scroll to them first (for example
 `RemindersHomePage` swipes its lists table to reach My Lists).
 
 ## Run simulator tests in parallel
+
+Use an HTTP or HTTPS Appium URL with `localhost` or `127.0.0.1` as the host,
+such as `http://localhost:4723`. The framework controls simulators on this Mac with
+`simctl`. A remote Appium endpoint requires a physical device and `--udid`.
+
+Serial pytest, the xdist controller and `uiautomation swift` share a per-user
+lock at `~/Library/Caches/UIAutomation/simulators.lock` across checkouts.
+A second simulator run stops before device setup. Use `-n` inside one pytest run
+for parallel work. Closing the lock releases it, so leave the file in place.
+Direct Xcode runs and standalone `swift/run-tests.sh` invocations without
+reporting bypass this lock. Run those separately.
+
+Stale WebDriverAgent cleanup checks the build directory for this checkout.
+Device-specific cleanup also requires an exact match on the simulator UDID.
 
 ```bash
 uv run uiautomation all -n 2
@@ -179,8 +197,9 @@ Simulator runs against a local Appium build WebDriverAgent into
 `artifacts/wda-derived-data` after collection and before the first test, so the build
 (up to 10 minutes on a first run) is not charged to any test's timeout. The build records
 the WebDriverAgent and Xcode versions that produced it and is rebuilt when either changes;
-`uiautomation doctor` reports whether it is current. Physical devices and remote Appium
-servers still build WebDriverAgent during session start and may need `--timeout=600`.
+`uiautomation doctor` reports whether it is current. Physical devices,
+including those on remote Appium, still build WebDriverAgent during session
+start and may need `--timeout=600`.
 
 ## Resolve common failures
 

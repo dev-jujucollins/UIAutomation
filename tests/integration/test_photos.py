@@ -1,15 +1,17 @@
 """Photos library and viewer on the simulator's sample photos, plus one imported photo."""
 
-import struct
-import zlib
+from collections import Counter
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
-from uuid import uuid4
+from secrets import token_bytes
 
 import pytest
+from PIL import Image
+from selenium.webdriver.support.wait import WebDriverWait
 
 from uiautomation.drivers.ios_driver import SystemApps
-from uiautomation.pages.photos import PhotosLibraryPage
+from uiautomation.pages.photos import PhotosLibraryPage, PhotoViewerPage
 from uiautomation.utils.app_launcher import AppLauncher
 from uiautomation.utils.simulator_control import add_media
 
@@ -22,22 +24,47 @@ def _viewer_date(grid_label: str) -> str:
     return f"{date:%B} {date.day}, {date.year}"
 
 
-def _png(path: Path, rgb: tuple[int, int, int], size: int = 64) -> Path:
-    """Write a solid-colour PNG without EXIF, so Photos dates it at import."""
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
-
-    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
-    pixels = b"".join(b"\x00" + bytes(rgb) * size for _ in range(size))
-    path.write_bytes(
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(pixels))
-        + chunk(b"IEND", b"")
-    )
+def _striped_png(path: Path, colors: bytes) -> Path:
+    """Give this import a random, visible signature independent of its timestamp."""
+    row = Image.frombytes("RGB", (8, 1), colors)
+    row.resize((512, 512), Image.Resampling.NEAREST).save(path)
     return path
+
+
+def _matches_photo(screenshot: bytes, colors: bytes) -> bool:
+    """Sample each stripe within the center of the viewer, allowing for insets and tint."""
+    if len(colors) != 24:
+        return False
+    with Image.open(BytesIO(screenshot)) as source:
+        width, height = source.size
+        if min(width, height) < 64:
+            return False
+        row = source.crop((0, height // 2, width, height // 2 + 1)).convert("RGB").tobytes()
+
+    # The square photo is centered. Search only close to a full aspect-fit image.
+    for percent in range(100, 74, -2):
+        size = min(width, height) * percent / 100
+        centers = [int(width / 2 + (i - 3.5) * size / 8) for i in range(8)]
+        samples = b"".join(row[x * 3 : x * 3 + 3] for x in centers)
+        if all(abs(a - b) <= 20 for a, b in zip(samples, colors, strict=True)):
+            return True
+    return False
+
+
+def _verify_photo(viewer: PhotoViewerPage, colors: bytes) -> None:
+    """Wait for the imported image to render before changing any photo."""
+    WebDriverWait(viewer.driver, 3).until(
+        lambda driver: _matches_photo(driver.get_screenshot_as_png(), colors),
+        "Cannot verify this test's striped photo. Refusing to modify the displayed image.",
+    )
+
+
+def _candidate(before: list[str], after: list[str]) -> str | None:
+    """Require an unchanged baseline and one uniquely addressable addition."""
+    added = [label for label in after if label not in before]
+    if len(added) != 1 or not added[0].strip() or Counter(after) != Counter([*before, added[0]]):
+        return None
+    return added[0]
 
 
 @pytest.mark.smoke
@@ -77,32 +104,38 @@ def test_imported_photo_favorite_and_delete(
         library.wait_until_ready()
         return library
 
-    before_labels = set(library.photo_labels())
+    before_labels = library.photo_labels()
     before = library.photo_count()
+    colors = token_bytes(24)
+    owned: str | None = None
 
     def remove_imported() -> None:
-        # Only photos absent before the import are this test's; delete those.
-        relaunch()
-        for label in library.photo_labels():
-            if label not in before_labels:
-                library.open_photo(label).delete()
-                relaunch()
+        if owned is None:
+            return
+        # A label can be reused by another photo taken in the same minute.
+        if _candidate(before_labels, relaunch().photo_labels()) != owned:
+            return
+        viewer = library.open_photo(owned)
+        _verify_photo(viewer, colors)
+        viewer.delete()
 
-    # Registered before importing, so a failure at any later step still cleans up.
     request.addfinalizer(remove_imported)
-    seed = uuid4().bytes
-    add_media(library.driver.capabilities["udid"], _png(tmp_path / "owned.png", tuple(seed[:3])))
+    add_media(library.driver.capabilities["udid"], _striped_png(tmp_path / "owned.png", colors))
     relaunch().wait_for_count(before + 1)
+    candidate = _candidate(before_labels, library.photo_labels())
+    if candidate is None:
+        raise AssertionError("Cannot identify one new photo unambiguously")
 
-    added = [label for label in library.photo_labels() if label not in before_labels]
-    assert len(added) == 1, f"Expected exactly one new photo, found {added}"
-    owned = added[0]
-
-    viewer = library.open_photo(owned)
+    viewer = library.open_photo(candidate)
     assert viewer.shows_text("Today")
+    _verify_photo(viewer, colors)
+    owned = candidate
     viewer.set_favorite(True)
+    _verify_photo(viewer, colors)
     viewer.set_favorite(False)
+    _verify_photo(viewer, colors)
     viewer.delete()
+    owned = None
     viewer.go_back()
     relaunch().wait_for_count(before)
-    assert owned not in library.photo_labels()
+    assert candidate not in library.photo_labels()

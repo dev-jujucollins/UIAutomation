@@ -6,17 +6,17 @@
 #   ./run-tests.sh RemindersTests               one test class
 #   ./run-tests.sh MessagesTests/testMessagesHomeIsReady
 #   ./run-tests.sh --plan Smoke                 a test plan (All, Smoke, Journey)
-#   ./run-tests.sh --lifecycle ContactsTests    include tests that save and delete data
+#   ./run-tests.sh --device Disposable --lifecycle ContactsTests
 #   ./run-tests.sh --plan Smoke --email-preview write run.json, report.html and the email
 #   ./run-tests.sh --plan Smoke --email         ...and send it (see ../docs/reporting.md)
 #
 # Options:
-#   --device NAME        simulator name (default: iPhone 18 Pro)
-#   --os VERSION         iOS version (default: 27.2)
+#   --device NAME        simulator name (default: preferred model on latest iOS)
+#   --os VERSION         iOS version (default: newest available for the target)
 #   --udid UDID          exact simulator, instead of --device/--os
 #   --plan NAME          run a test plan instead of every test
-#   --lifecycle          enable owned-data lifecycle tests (use a disposable simulator)
-#   --maps-navigation    enable the Maps turn-by-turn guidance test
+#   --lifecycle          requires an explicit disposable simulator (--device or --udid)
+#   --maps-navigation    requires an explicit simulator (--device or --udid)
 #   --diagnostics        enable locator-health and accessibility-label diagnostics
 #   --result-bundle PATH save the .xcresult bundle here (PATH must not exist yet)
 #   --email, --email-preview, --email-config FILE, --artifacts-dir DIR
@@ -45,13 +45,16 @@ app_class() {
   esac
 }
 
-device="iPhone 18 Pro"
-os="27.2"
+device=""
+os=""
 udid=""
 plan=""
 bundle=""
 selectors=()
 extra=()
+# An inherited flag must never opt an unrelated invocation into writing data.
+unset TEST_RUNNER_UIAUTOMATION_RUN_LIFECYCLE TEST_RUNNER_UIAUTOMATION_RUN_MAPS_NAVIGATION
+unset TEST_RUNNER_UIAUTOMATION_EXPLICIT_SIMULATOR TEST_RUNNER_UIAUTOMATION_RUN_DIAGNOSTICS
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -69,17 +72,43 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -n "${device//[[:space:]]/}" || -n "${udid//[[:space:]]/}" ]]; then
+  export TEST_RUNNER_UIAUTOMATION_EXPLICIT_SIMULATOR=1
+elif [[ -n "${TEST_RUNNER_UIAUTOMATION_RUN_LIFECYCLE:-}${TEST_RUNNER_UIAUTOMATION_RUN_MAPS_NAVIGATION:-}" ]]; then
+  echo "Swift lifecycle and navigation require an explicit simulator (--device or --udid)" >&2
+  exit 2
+fi
+
+# Keep explicit opt-in checks above auto-selection. An automatically chosen UDID
+# must never authorize a lifecycle or navigation test.
+if command -v uiautomation >/dev/null; then
+  cli=(uiautomation)
+elif command -v uv >/dev/null; then
+  cli=(uv run --quiet uiautomation)
+else
+  cli=()
+fi
+
+target=()
+if [[ -n "$udid" ]]; then
+  target=(--udid "$udid")
+elif [[ -n "$os" ]]; then
+  target=(--os "$os")
+fi
+if [[ "${UIAUTOMATION_SIMULATOR_WAIT:-}" != "0" && ${#cli[@]} -gt 0 ]]; then
+  (cd .. && "${cli[@]}" wait-for-simulators ${target[@]+"${target[@]}"}) || exit 1
+fi
+
+if [[ -z "$udid" && ${#cli[@]} -gt 0 ]]; then
+  [[ -n "$device" ]] && target+=(--device "$device")
+  udid=$(cd .. && "${cli[@]}" devices --udid-only ${target[@]+"${target[@]}"}) || exit 1
+  [[ -n "$udid" ]] || { echo "No matching simulator" >&2; exit 1; }
+fi
 if [[ -n "$udid" ]]; then
   destination="platform=iOS Simulator,id=$udid"
 else
-  destination="platform=iOS Simulator,name=$device,OS=$os"
-fi
-
-# After a macOS update, macOS re-mounts simulator runtimes on first use and can shut a
-# simulator down mid-run; wait for that first. UIAUTOMATION_SIMULATOR_WAIT=0 skips it.
-if [[ "${UIAUTOMATION_SIMULATOR_WAIT:-}" != "0" ]] && command -v uv > /dev/null; then
-  if [[ -n "$udid" ]]; then target=(--udid "$udid"); else target=(--platform-version "$os"); fi
-  (cd .. && uv run --quiet uiautomation wait-for-simulators "${target[@]}") || exit 1
+  # Xcode-only installations have no Python selector.
+  destination="platform=iOS Simulator,name=${device:-iPhone 18 Pro},OS=${os:-latest}"
 fi
 
 args=(test -project UIAutomationSwift.xcodeproj -scheme UIAutomationUITests

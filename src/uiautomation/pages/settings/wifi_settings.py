@@ -89,6 +89,8 @@ class WifiSettingsPage(BasePage):
         # after toggling the switch (Settings refreshes the UI)
         element = self.find_element(self.WIFI_SWITCH, timeout=5)
         value = element.get_attribute("value")
+        if value not in ("0", "1"):
+            raise ValueError(f"Invalid Wi-Fi switch value: {value!r}")
         return value == "1"
 
     def toggle_wifi(self) -> None:

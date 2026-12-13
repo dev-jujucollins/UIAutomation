@@ -18,6 +18,12 @@ Requires Xcode 27+ and an iOS simulator. From this folder:
 ./run-tests.sh --device "iPhone 18 Pro" --os 27.2 SettingsTests
 ```
 
+With UIAutomation or `uv` on your PATH, the script uses the same selection
+as `uv run uiautomation devices`. Omitting `--os` chooses the newest matching
+simulator, including installed betas. On an Xcode-only installation the script
+uses Xcode's `OS=latest` with the requested model or iPhone 18 Pro.
+Use `--os 27.2` for a specific version or `--udid` for a specific simulator.
+
 `xcodebuild` boots the simulator without a window; run `open -a Simulator` first to
 watch. Or open `UIAutomationSwift.xcodeproj` in Xcode, pick a test plan, and press Cmd+U.
 
@@ -37,6 +43,11 @@ writes `run.json` and a self-contained `report.html` under `../artifacts/local-<
 Email uses the same sender setup as the Python suite, and `uiautomation history` covers
 both suites. See [reporting](../docs/reporting.md#swift-xcuitest-runs).
 
+If simulator setup, process launch or result parsing fails, the CLI records
+`infrastructure_error` and an empty result list. The report and email flag an error
+even if the original process returned zero. The CLI preserves the process status,
+so the smoke workflow checks the manifest against the selected plan too.
+
 ### Opt-in tests
 
 | Flag | Enables | Python equivalent |
@@ -45,7 +56,11 @@ both suites. See [reporting](../docs/reporting.md#swift-xcuitest-runs).
 | `--maps-navigation` | Maps turn-by-turn guidance from Apple Park | `--run-maps-navigation` |
 | `--diagnostics` | Locator-health and accessibility-label checks | `--run-diagnostics` |
 
-Without its flag, an opt-in test reports as skipped. Run `--lifecycle` only on a
+Each test calls `try launchApp()` after its opt-in guard. A disabled test reports
+as skipped before opening the app or changing permissions. The plan validator
+checks this order. Both `--lifecycle` and
+`--maps-navigation` require an explicit `--device NAME` or simulator `--udid ID`
+when using the CLI or script. Run `--lifecycle` only on a
 disposable simulator: the Photos test leaves its deleted photo in the passcode-locked
 Recently Deleted album.
 
@@ -54,8 +69,8 @@ xcrun simctl create "UIAutomation Swift Lifecycle" "iPhone 18 Pro" com.apple.Cor
 ./run-tests.sh --device "UIAutomation Swift Lifecycle" --lifecycle
 ```
 
-The flags set `TEST_RUNNER_UIAUTOMATION_RUN_*` environment variables, which `xcodebuild`
-passes to the tests; see `UIAutomationUITests/Support/RunOptions.swift`.
+The script sets `TEST_RUNNER_UIAUTOMATION_RUN_*` from the switches and marks an
+explicit simulator for XCUITest. See `UIAutomationUITests/Support/RunOptions.swift`.
 
 ## Layout
 
@@ -67,14 +82,16 @@ passes to the tests; see `UIAutomationUITests/Support/RunOptions.swift`.
 | `UIAutomationUITests/Support/` | Base test case, waits, system prompts, run options, fixture web server |
 | `HostApp/` | The app XCUITest builds against; also imports the Photos test's photo |
 
-After adding or renaming a Swift file, run `xcodegen generate`.
+After adding or renaming a Swift file, run `xcodegen generate`. Check test plan
+references from the repository root with `uv run python scripts/check_swift_plans.py`.
+The [CI guide](../docs/ci.md) covers the hosted build and scheduled device checks.
 
 ## How it maps to the Python suite
 
 | Python | Swift |
 | --- | --- |
 | `BasePage` subclasses with locator tuples | `struct` page objects with `XCUIElement` properties |
-| pytest fixtures (`reminders_home`, `calendar_draft`, …) | `setUpWithError()` and small helpers in each test class |
+| pytest fixtures (`reminders_home`, `calendar_draft`, …) | `launchApp()`, `didLaunch()` and helpers in each test class |
 | `request.addfinalizer` | `addCleanup { }` on `SystemAppTestCase`, run newest first |
 | `smoke` / `journey` markers | `Smoke` / `Journey` test plans |
 | `@pytest.mark.parametrize` | One test method per case |

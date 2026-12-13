@@ -17,10 +17,18 @@ jobs:
         with:
           enable-cache: true
       - run: uv python install "${{ matrix.python }}"
-      - run: uv sync --locked --no-editable --python "${{ matrix.python }}"
+      - run: uv sync --locked --no-editable --refresh-package uiautomation --reinstall-package uiautomation --python "${{ matrix.python }}"
       - run: uv run --no-editable ruff check .
       - run: uv run --no-editable ruff format --check .
       - run: uv run --no-editable pyright
+      - name: Validate Swift test plans against the checked-in scheme and test sources
+        run: uv run --no-editable python scripts/check_swift_plans.py
+      - name: Collect all tests together without starting device services
+        env:
+          UIAUTOMATION_SIMULATOR_WAIT: "0"
+        run: >-
+          uv run --no-editable pytest --collect-only -q tests
+          --run-integration --run-diagnostics -m integration
       - run: >-
           uv run --no-editable pytest tests/unit
           --cov=uiautomation --cov-branch --cov-report=term-missing
@@ -28,7 +36,7 @@ jobs:
           --junitxml=reports/unit.xml --html=reports/unit.html --self-contained-html
       - name: Summarize results
         if: ${{ !cancelled() }}
-        run: uv run --no-editable python scripts/ci_report.py --summary "$GITHUB_STEP_SUMMARY" reports/*.xml
+        run: uv run --no-editable python scripts/ci_report.py --summary "$GITHUB_STEP_SUMMARY" reports/unit.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -7,8 +7,7 @@ final class FilesTests: SystemAppTestCase {
 
     private var files: FilesBrowser!
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func didLaunch() throws {
         files = FilesBrowser(app: app)
         try files.waitUntilReady()
     }
@@ -49,11 +48,13 @@ final class FilesTests: SystemAppTestCase {
 
     /// Files reaches its document browser. (smoke)
     func testFilesBrowserIsReady() throws {
+        try launchApp()
         XCTAssertTrue(files.searchField.waitForVisible())
     }
 
     /// Both local locations open from Browse. (journey)
     func testBrowseOnMyIPhoneAndRecentlyDeleted() throws {
+        try launchApp()
         try files.openLocation(FilesBrowser.onMyIPhone)
         try files.openLocation(FilesBrowser.recentlyDeleted)
     }
@@ -62,6 +63,7 @@ final class FilesTests: SystemAppTestCase {
     /// (lifecycle, regression)
     func testFolderCreateRenameDeletePurge() throws {
         try RunOptions.requireLifecycle()
+        try launchApp()
         let token = randomToken(12)
         let original = "UIAutomation \(token)"
         let renamed = "UIAutomation \(token) renamed"
@@ -96,6 +98,7 @@ final class FilesTests: SystemAppTestCase {
     /// Key controls of this screen still match. (diagnostic, locators)
     func testLocatorHealth() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         assertLocatorsFound([
             "Navigation bar": files.navigationBar,
             "Browse tab": files.browseTab,
@@ -107,6 +110,7 @@ final class FilesTests: SystemAppTestCase {
     /// Every control on this screen has an accessibility label. (diagnostic, accessibility)
     func testAccessibilityLabels() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         try assertLabelled()
     }
 }

@@ -23,10 +23,16 @@ uv run pytest --run-integration -m "photos and not lifecycle"
 
 # Imported-photo lifecycle on a disposable simulator
 uv run pytest --run-integration --run-lifecycle -m "photos and lifecycle" \
-  --device-name "UIAutomation Worker 0 – iPhone 18 Pro 27.2" --timeout=300
+  --device-name "UIAutomation Lifecycle" --timeout=300
 ```
 
-The lifecycle test imports one solid-colour PNG, toggles Favorite on and off, and deletes
-it. Cleanup is registered before the import and deletes only photos that were not in the
-library beforehand. The deleted photo remains in the passcode-locked Recently Deleted
-album until iOS purges it after 30 days, so run it only on a disposable simulator.
+Each run imports one PNG with eight randomly colored vertical stripes. Python uses
+Pillow and `simctl addmedia`. Swift uses the test host app. Both suites require
+one new, unique grid label and an unchanged baseline. They compare the displayed
+image against the expected stripes before each Favorite change and before deletion.
+
+A failed import or ambiguous grid never triggers deletion. If the test fails after
+identifying its image, cleanup checks the label and pixels again. A changed image,
+a second arrival or a label collision may leave the fixture in the library.
+Run only on a disposable simulator. Successfully deleted images stay in the
+passcode-locked Recently Deleted album for 30 days.

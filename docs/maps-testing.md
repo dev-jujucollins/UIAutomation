@@ -27,18 +27,20 @@ cases, including the guidance case below, passed on iOS 27.2 in November 2026.
 | Location denied / allowed | Location prompts are handled with each choice when shown; manual landmark search still works |
 | Search editing | Replace and clear landmark/address text; cancel returns home |
 | Place details | Search resolves Golden Gate Bridge; place header identity matches and Directions is usable |
-| Directions entry | With permission denied, planner retains destination and requests an origin |
-| Route previews | Explicit coordinates produce positive duration and distance; endpoint labels match the expected area |
-| Travel modes | Driving and walking report selected state and valid metrics; walking summary differs from driving |
+| Directions entry | Deny location access, open Directions from the bridge card, enter the Palace of Fine Arts as the origin and confirm both waypoints |
+| Round trip | Add the Palace as the return stop, confirm Palace, bridge, Palace in that order, and require updated metrics and a one-stop summary |
+| Travel modes | Drive, walk, then drive again. Verify the selected mode, both waypoints and updated duration or distance after each switch |
 | Repeatability | Two search/dismiss cycles return to usable home controls |
 | Apple Park guidance (opt-in) | Recenter on simulated Apple Park, route from My Location to Golden Gate Bridge, start guidance, and end the route |
 
-Route preview uses the native Maps URL handler with explicit coordinates:
-Palace of Fine Arts `(37.8029, -122.4484)` to Golden Gate Bridge area
-`(37.8199, -122.4783)`. The destination currently resolves to Golden Gate Bridge
-Coastal Trail. This covers route-link entry and native preview controls;
-manual origin editing is not automated yet. Search and Directions entry use UI controls;
-search selects an exact-title suggestion if the keyboard Search key is hidden.
+Both journeys use the visible Maps planner. On iOS 27.3 the old coordinates
+link could report success while Maps stayed on the home screen. Search now
+opens the Golden Gate Bridge place card. With location denied, `Choose an origin`
+is the starting state. The test opens that row, types `Palace of Fine Arts San
+Francisco` and selects the exact landmark and city in the waypoint results.
+The round trip uses `Add Stop` to return to the same place. Neither test starts
+guidance. To run the Maps cases in their normal suite order, use
+`uv run uiautomation all maps`.
 
 Network responses receive bounded waits. Assertions do not pin exact ETAs,
 route distance, rankings, ratings, business hours, or route geometry.
@@ -72,6 +74,15 @@ require a physical-device test.
 
 ## State and cleanup
 
+Both runners allow up to six card-close taps. A late notification sheet follows
+its own recovery sequence. Cleanup waits through transitions for both the home
+card and search field, with a 45-second total timeout. If the ETA sheet stays
+open after all known actions during setup, search or cleanup, Appium backgrounds
+Maps once per test to expose any pending widget prompt. It resumes Maps and
+rechecks the requested control. An unknown alert or a persistent sheet fails
+the test. After termination, the fixture checks only for delayed system alerts
+so a late prompt cannot bring Maps back to the foreground.
+
 Before each test, terminate Maps, reset its location authorization, and set its
 simulated location to Apple Park. Answer the location prompt when shown. On teardown,
 dismiss owned cards,
@@ -98,13 +109,14 @@ Before each action, WebDriverAgent waits for the app to go idle, by default up t
 every tap paid the full 10 seconds and `test_search_repeatability`, which does two full
 search cycles, passed the 120-second test timeout. The Appium log shows this as
 `App animations complete notification not received, will attempt to continue`.
-`maps_home` sets `waitForIdleTimeout` to 1 second for the test and restores the
-previous value afterwards. That is safe because Maps page objects wait for explicit
-state (place card, home card, search field) rather than for the app to settle.
+`maps_home` sets `waitForIdleTimeout` to zero for the test and restores the
+previous value on teardown. Maps page objects wait for visible state such as
+the place card, home card or search field. The readiness check handles permission
+prompts once and records the time spent waiting in `run.json`.
 
 ## Later coverage
 
-P1: address result identity, manual origin editing, unavailable routes,
+P1: address result identity, unavailable routes,
 pan/zoom, search edge cases, network
 loss/recovery, app lifecycle, and accessibility.
 

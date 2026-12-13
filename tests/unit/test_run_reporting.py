@@ -190,3 +190,26 @@ def test_simulator_service_failures_are_named_in_the_manifest(tmp_path: Path, mo
     report.pytest_sessionfinish(session, 1)
     manifest = json.loads((report.root / "run.json").read_text())
     assert "simulator runtime is not available" in manifest["simulator_problem"]
+
+
+@pytest.mark.parametrize("integration", [False, True])
+def test_manifest_checkpoints_and_final_flush(
+    tmp_path: Path, monkeypatch, integration: bool
+) -> None:
+    """Device phases and failures persist immediately, unit passes in batches."""
+    monkeypatch.setattr(run_reporting, "collect_environment", lambda *_: {})
+    monkeypatch.setattr(run_reporting, "UNIT_CHECKPOINT_PHASES", 3)
+    report = RunReport(tmp_path / "run", tmp_path, integration, {})
+    session = SimpleNamespace(config=SimpleNamespace(option=SimpleNamespace(collectonly=False)))
+    report.pytest_sessionstart(session)
+    path = report.root / "run.json"
+    for index, outcome in enumerate(["passed", "failed", "passed", "passed"], 1):
+        report.pytest_runtest_logreport(
+            SimpleNamespace(
+                nodeid=f"test_{index}", when="call", outcome=outcome, duration=1, user_properties=[]
+            )
+        )
+        saved = json.loads(path.read_text())
+        assert len(saved["results"]) == (index if integration else [0, 2, 3, 3][index - 1])
+    report.pytest_sessionfinish(session, 1)
+    assert json.loads(path.read_text())["summary"] == {"passed": 3, "failed": 1}

@@ -7,15 +7,12 @@ final class CalendarTests: SystemAppTestCase {
     override class var bundleID: String { CalendarHome.bundleID }
 
     private var home: CalendarHome!
+    private var dismissedPrompt = false
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func didLaunch() throws {
         home = CalendarHome(app: app)
         // Location, notification and contacts prompts, and What's New, on first launch.
-        XCTAssertTrue(
-            try home.dismissAllOnboarding(timeout: CalendarHome.launchTimeout),
-            "Failed to dismiss Calendar onboarding")
-        XCTAssertTrue(home.isOnCalendarHome, "Failed to reach Calendar home")
+        dismissedPrompt = try home.dismissAllOnboarding(timeout: CalendarHome.launchTimeout)
     }
 
     /// Own one Calendar editor, registering its discard before opening it.
@@ -28,16 +25,19 @@ final class CalendarTests: SystemAppTestCase {
 
     /// Calendar launches. (smoke)
     func testCalendarAppLaunches() throws {
+        try launchApp()
         XCTAssertTrue(home.isOnCalendarHome)
     }
 
     func testCurrentMonthDisplayed() throws {
+        try launchApp()
         try home.tapToday()
         XCTAssertEqual(try home.selectedDate(), Day.today)
         XCTAssertEqual(home.currentMonth(), CalendarHome.months[Day.today.month - 1])
     }
 
     func testTapToday() throws {
+        try launchApp()
         try home.tapToday()
         let other = try home.selectAnotherVisibleDay()
         XCTAssertNotEqual(other, Day.today)
@@ -47,6 +47,7 @@ final class CalendarTests: SystemAppTestCase {
 
     /// Day-to-month navigation and an explicit return to day view. (journey)
     func testNavigateToMonthView() throws {
+        try launchApp()
         if home.isOnMonthView(timeout: 1) { try home.tapToday() }
         XCTAssertTrue(home.dayViewNavBar.waitForVisible())
         home.tapBackToMonth()
@@ -59,6 +60,7 @@ final class CalendarTests: SystemAppTestCase {
 
     /// The new event sheet opens and Cancel closes it. (journey)
     func testOpenNewEvent() throws {
+        try launchApp()
         let editor = try draft()
         XCTAssertTrue(editor.isOnNewEventPage)
         let home = try editor.tapCancel()
@@ -68,6 +70,7 @@ final class CalendarTests: SystemAppTestCase {
 
     /// Title editing, then return home without saving the draft. (journey)
     func testEditAndCancelEventDraft() throws {
+        try launchApp()
         let editor = try draft()
         for title in ["Test Meeting", "Revised Test Meeting"] {
             try editor.setTitle(title)
@@ -80,6 +83,7 @@ final class CalendarTests: SystemAppTestCase {
     }
 
     func testToggleAllDay() throws {
+        try launchApp()
         let editor = try draft()
         let initial = try editor.isAllDayEnabled()
         try editor.toggleAllDay()
@@ -88,6 +92,7 @@ final class CalendarTests: SystemAppTestCase {
     }
 
     func testEventReminderTabs() throws {
+        try launchApp()
         let editor = try draft()
         XCTAssertTrue(editor.isEventTabSelected, "Event tab should be selected by default")
         editor.reminderTab.tap()
@@ -100,12 +105,14 @@ final class CalendarTests: SystemAppTestCase {
     // MARK: Calendars list
 
     func testOpenCalendarsList() throws {
+        try launchApp()
         let calendars = try home.tapCalendars()
         XCTAssertTrue(calendars.isOnCalendarsList)
         try calendars.tapDone()
     }
 
     func testGetCalendarNames() throws {
+        try launchApp()
         let calendars = try home.tapCalendars()
         XCTAssertFalse(calendars.calendarNames().isEmpty, "Expected at least one calendar")
         try calendars.tapDone()
@@ -116,14 +123,15 @@ final class CalendarTests: SystemAppTestCase {
     /// Informational: lists visible events; there may be none. (diagnostic)
     func testGetDatesWithEvents() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         print("Dates with events: \(home.visibleDatesWithEvents())")
     }
 
-    /// Onboarding screens can be dismissed to reach the main Calendar. To exercise the
-    /// first-launch prompts themselves, erase the simulator before running. (onboarding)
+    /// Run first on a fresh simulator to exercise the first-launch prompts. (onboarding)
     func testOnboardingDismissalReachesHome() throws {
-        relaunch()
-        XCTAssertTrue(try home.dismissAllOnboarding())
+        try launchApp()
+        // The first launch is the one that can show these prompts.
+        try XCTSkipUnless(dismissedPrompt, "No first-launch prompt. Run on a fresh simulator.")
         XCTAssertTrue(home.isOnCalendarHome)
     }
 
@@ -133,6 +141,7 @@ final class CalendarTests: SystemAppTestCase {
     /// (lifecycle, journey)
     func testCalendarEventLifecycle() throws {
         try RunOptions.requireLifecycle()
+        try launchApp()
         let original = "UIAutomation Event \(randomToken(32))"
         let edited = "\(original) edited"
         // Both possible saved titles are registered for cleanup before anything is created.
@@ -156,6 +165,7 @@ final class CalendarTests: SystemAppTestCase {
     /// Key controls of Calendar home still match. (diagnostic, locators)
     func testHomeLocatorHealth() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         assertLocatorsFound([
             "Day view": home.dayViewNavBar,
             "Toolbar": home.toolbar,
@@ -172,6 +182,7 @@ final class CalendarTests: SystemAppTestCase {
     /// Key controls of the event editor still match. (diagnostic, locators)
     func testEditorLocatorHealth() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         let editor = try draft()
         XCTAssertTrue(editor.isOnNewEventPage)
         assertLocatorsFound([
@@ -186,6 +197,7 @@ final class CalendarTests: SystemAppTestCase {
     /// Every control on Calendar home has an accessibility label. (diagnostic, accessibility)
     func testHomeAccessibilityLabels() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         try assertLabelled()
     }
 
@@ -193,6 +205,7 @@ final class CalendarTests: SystemAppTestCase {
     /// (diagnostic, accessibility)
     func testEditorAccessibilityLabels() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         let editor = try draft()
         XCTAssertTrue(editor.isOnNewEventPage)
         try assertLabelled()

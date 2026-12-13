@@ -12,6 +12,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
+from uiautomation.utils.records import combined_outcomes
 from uiautomation.utils.simulator_health import simulator_problem
 
 LOGGER = logging.getLogger(__name__)
@@ -106,6 +107,9 @@ def collect_environment(repository: Path, integration: bool) -> dict[str, Any]:
     }
 
 
+UNIT_CHECKPOINT_PHASES = 60
+
+
 class RunReport:
     """Record serial or controller-side pytest results in a durable manifest."""
 
@@ -181,7 +185,7 @@ class RunReport:
         }
         self.write()
 
-    def set_target(self, name: str, platform_version: str) -> None:
+    def set_target(self, name: str | None, platform_version: str | None) -> None:
         """Replace automatic target requests with the resolved device/runtime."""
         self.manifest["target"].update(device_name=name, platform_version=platform_version)
         self.write()
@@ -207,24 +211,28 @@ class RunReport:
                 "phase": report.when,
                 "outcome": report.outcome,
                 "duration_seconds": round(report.duration, 6),
+                **(
+                    {"operation_seconds": report.operation_seconds}
+                    if getattr(report, "operation_seconds", None)
+                    else {}
+                ),
                 "artifacts": [
                     value for name, value in report.user_properties if name == "failure_artifacts"
                 ],
             }
         )
-        self.write()
+        # Serializing every prior result on every fast unit phase dominates large
+        # suites. Preserve each device phase and any failure immediately.
+        if (
+            self.integration
+            or report.outcome == "failed"
+            or len(self.manifest["results"]) % UNIT_CHECKPOINT_PHASES == 0
+        ):
+            self.write()
 
     def pytest_sessionfinish(self, session: Any, exitstatus: int) -> None:
         """Finalize elapsed time and one combined outcome per test."""
-        outcomes: dict[str, str] = {}
-        for result in self.manifest["results"]:
-            previous = outcomes.get(result["nodeid"])
-            if previous == "failed":
-                continue
-            if result["outcome"] == "failed" or result["phase"] == "call":
-                outcomes[result["nodeid"]] = result["outcome"]
-            elif result["outcome"] == "skipped" and previous is None:
-                outcomes[result["nodeid"]] = "skipped"
+        outcomes = combined_outcomes(self.manifest["results"])
         self.manifest.update(
             finished_at=datetime.now(UTC).isoformat(),
             duration_seconds=round(monotonic() - self.started, 6),

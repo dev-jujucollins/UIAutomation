@@ -19,6 +19,29 @@ def test_is_local_appium_url_accepts_localhost() -> None:
     """Localhost Appium URLs should be considered local."""
     assert is_local_appium_url("http://localhost:4723")
     assert is_local_appium_url("http://127.0.0.1:4723/wd/hub")
+    assert is_local_appium_url("https://localhost:4723")
+    assert not is_local_appium_url("http://[::1]:4723")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "ci.example:4723",
+        "//localhost:4723",
+        "http:///wd/hub",
+        "http://ci.example",
+        "file://localhost",
+        "http://[::1",
+        "http://localhost:65536",
+        "http://localhost:",
+        "http://localhost:bad",
+        "http://remote.example@localhost",
+        "http://127.0.0.1:0",
+    ],
+)
+def test_invalid_or_remote_address_cannot_authorize_simulator_setup(url: str) -> None:
+    assert not is_local_appium_url(url)
 
 
 def test_is_appium_server_running_returns_false_on_network_error() -> None:

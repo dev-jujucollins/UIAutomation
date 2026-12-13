@@ -1,16 +1,17 @@
-"""Summarize pytest JUnit XML results for GitHub Actions.
+"""Summarize pytest JUnit and Swift smoke results for GitHub Actions.
 
 Writes a Markdown table of results to the job summary and prints an `::error`
 annotation for each failure, so a failing test shows its name, message, and the
 line that failed on the run page without opening the logs.
 
-    uv run --no-editable python scripts/ci_report.py --summary "$GITHUB_STEP_SUMMARY" reports/*.xml
+    uv run --no-editable python scripts/ci_report.py --summary "$GITHUB_STEP_SUMMARY" reports/unit.xml
 
 Requires `junit_family = "xunit1"` (set in pyproject.toml), which records each test's
 file and line.
 """
 
 import argparse
+import json
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -18,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from uiautomation.utils.terminal_output import describe
+from uiautomation.utils.xcresult import NODE_PREFIX, RUNNER
 
 # Titles for the result files the workflows write; others use the file name.
 TITLES = {
@@ -46,6 +48,41 @@ class Suite:
         return sum(case.outcome == outcome for case in self.cases)
 
 
+def read_swift_smoke(root: Path) -> Suite:
+    """Require a result for each selected method, even if xcodebuild exited zero."""
+    (path,) = root.glob("local-*/*/run.json")
+    run = json.loads(path.read_text())
+    if (
+        run["runner"] != RUNNER
+        or run.get("infrastructure_error")
+        or not run.get("finished_at")
+        or run.get("options", {}).get("plan") != "Smoke"
+    ):
+        raise ValueError("Swift smoke run was incomplete")
+    plan = Path(__file__).resolve().parents[1] / "swift" / "TestPlans" / "Smoke.xctestplan"
+    selected = json.loads(plan.read_text())["testTargets"][0]["selectedTests"]
+    expected = sorted(NODE_PREFIX + test.removesuffix("()") for test in selected)
+    if not expected or sorted(test["nodeid"] for test in run["results"]) != expected:
+        raise ValueError("Swift smoke results do not match the test plan")
+    suite = Suite("Swift smoke")
+    for test in run["results"]:
+        if test["outcome"] not in {"passed", "failed", "skipped"}:
+            raise ValueError("Unknown Swift test outcome")
+        suite.cases.append(
+            Case(
+                test["nodeid"].removeprefix(NODE_PREFIX),
+                None,
+                None,
+                float(test["duration_seconds"]),
+                test["outcome"],
+                "See the Swift HTML report and result bundle",
+            )
+        )
+    if run.get("exit_status") != 0 and not suite.count("failed"):
+        raise ValueError("Swift run ended unsuccessfully")
+    return suite
+
+
 def read_suite(path: Path) -> Suite:
     """Read one pytest JUnit file (xunit1, with file and line attributes)."""
     tree = ET.parse(path)
@@ -63,9 +100,8 @@ def read_suite(path: Path) -> Suite:
             outcome = "skipped"
             message = skipped.get("message", "")
         file = element.get("file")
-        line = failing_line(details, file) or (
-            int(element.get("line")) + 1 if element.get("line") else None
-        )
+        start = element.get("line")
+        line = failing_line(details, file) or (int(start) + 1 if start else None)
         area, title = describe(f"{file}::{element.get('name', '')}", file)
         suite.cases.append(
             Case(
@@ -114,13 +150,18 @@ def annotation(case: Case) -> str:
     )
 
 
-def summary(suites: list[Suite]) -> str:
+def summary(suites: list[Suite], problems: tuple[str, ...] = ()) -> str:
     total_failed = sum(suite.count("failed") for suite in suites)
+    total_skipped = sum(suite.count("skipped") for suite in suites)
     total = sum(len(suite.cases) for suite in suites)
-    if total == 0:
+    if problems:
+        heading = "### Incomplete smoke checks\n\n" + "\n".join(f"- {p}" for p in problems)
+    elif total == 0:
         heading = "### No test results (the run stopped before tests ran)"
     elif total_failed:
         heading = f"### ❌ {total_failed} of {total} checks failed"
+    elif total_skipped:
+        heading = f"### {total - total_skipped} checks passed, {total_skipped} skipped"
     else:
         heading = f"### ✅ All {total} checks passed"
     rows = [
@@ -147,23 +188,37 @@ def summary(suites: list[Suite]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "CI summary").splitlines()[0])
     parser.add_argument("results", nargs="+", type=Path, help="JUnit XML files")
     parser.add_argument("--summary", type=Path, help="File to append the Markdown summary to")
+    parser.add_argument("--swift-smoke", type=Path, help="Artifact directory for Swift smoke")
     args = parser.parse_args(argv)
 
     suites = [read_suite(path) for path in sorted(args.results) if path.exists()]
+    problems = []
+    if args.swift_smoke:
+        if not any(suite.cases for suite in suites):
+            problems.append("Missing Appium smoke results.")
+        try:
+            suites.append(read_swift_smoke(args.swift_smoke))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+            problems.append(
+                "Missing or incomplete Swift smoke results. Check the build and run.json."
+            )
+        for suite in suites:
+            if suite.count("skipped"):
+                problems.append(f"{suite.title} skipped required checks.")
     for suite in suites:
         for case in suite.cases:
             if case.outcome == "failed":
                 print(annotation(case))
-    text = summary(suites)
+    text = summary(suites, tuple(problems))
     if args.summary:
         with args.summary.open("a") as handle:
             handle.write(text)
     else:
         sys.stdout.write(text)
-    return 0
+    return int(bool(args.swift_smoke and (problems or any(s.count("failed") for s in suites))))
 
 
 if __name__ == "__main__":

@@ -5,11 +5,11 @@ import XCTest
 enum HostAppHelper {
     static let bundleID = "dev.uiautomation.HostApp"
 
-    /// Add one solid-colour photo to the simulator's Photos library.
+    /// Add one striped photo to the simulator's Photos library.
     /// Replaces the Python suite's `simctl addmedia`, which a UI test cannot run.
-    static func importPhoto(red: UInt8, green: UInt8, blue: UInt8) throws {
+    static func importPhoto(colors: [UInt8]) throws {
         let host = XCUIApplication(bundleIdentifier: bundleID)
-        host.launchArguments = ["-UIAutomationImportPhoto", "\(red),\(green),\(blue)"]
+        host.launchArguments = ["-UIAutomationImportPhoto", colors.map(String.init).joined(separator: ",")]
         // Forget any earlier answer, so the prompt appears and is allowed below. A
         // remembered "Don't Allow" would otherwise fail the import without asking.
         host.resetAuthorizationStatus(for: .photos)

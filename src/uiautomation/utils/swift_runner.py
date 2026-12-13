@@ -7,6 +7,7 @@ import os
 import platform
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -19,6 +20,7 @@ from uiautomation.utils.email_reporting import (
     send_summary,
 )
 from uiautomation.utils.run_reporting import working_tree_dirty
+from uiautomation.utils.simulator_control import reserve_simulator_pool
 from uiautomation.utils.simulator_health import (
     TIMEOUT_VARIABLE,
     simulator_problem,
@@ -190,6 +192,34 @@ def _execute(command: list[str], log: Path, *, verbose: bool = False) -> int:
     return code
 
 
+def _start_run(
+    command: list[str], log: Path, os_version: str | None, udid: str | None, verbose: bool
+) -> tuple[int, str | None]:
+    """Separate failures before XCTest starts from failures in the tests."""
+    if not Path(command[0]).is_file():
+        print(f"{RUN_SCRIPT} not found; run this from the repository root.", file=sys.stderr)
+        return 127, "missing_script"
+    try:
+        reservation = reserve_simulator_pool()
+    except OSError as error:
+        print(error, file=sys.stderr)
+        return 1, "simulator_reservation"
+    try:
+        with reservation:
+            if (problem := _wait_for_simulators(os_version, udid)) is not None:
+                print(problem, file=sys.stderr)
+                return 1, "simulator_setup"
+            code = _execute(command, log, verbose=verbose)
+    except KeyboardInterrupt:
+        return 130, "interrupted"
+    except OSError:
+        print("Unable to start the Swift test run.", file=sys.stderr)
+        return 127, "launch"
+    if code < 0 or code == 130:
+        return (128 - code if code < 0 else code), "interrupted"
+    return code, None
+
+
 def run_swift(
     tests: list[str],
     artifacts: Path,
@@ -230,12 +260,6 @@ def run_swift(
     """
     repository = Path.cwd()
     script = repository / RUN_SCRIPT
-    if not script.is_file():
-        print(f"{RUN_SCRIPT} not found; run this from the repository root.", file=sys.stderr)
-        return 127
-    if (problem := _wait_for_simulators(os_version, udid)) is not None:
-        print(problem, file=sys.stderr)
-        return 1
     run_id = uuid4().hex
     root = artifacts.resolve() / f"local-{uuid4().hex}"
     run_dir = root / run_id
@@ -254,40 +278,66 @@ def run_swift(
         diagnostics=diagnostics,
         extra=extra or [],
     )
+    log = run_dir / "xcodebuild.log"
+    started_at = datetime.now(UTC)
     started = monotonic()
-    try:
-        code = _execute(command, run_dir / "xcodebuild.log", verbose=verbose)
-        if code < 0:
-            code = 128 - code
-    except KeyboardInterrupt:
-        code = 130
-    except OSError:
-        print("Unable to start the Swift test run.", file=sys.stderr)
-        code = 127
+    code, infrastructure_error = _start_run(command, log, os_version, udid, verbose)
     elapsed = monotonic() - started
     print(f"Run artifacts: {root}")
 
     label = run_label(plan, tests)
-    manifest: dict[str, Any] | None = None
+    options = {
+        "run_lifecycle": lifecycle,
+        "run_maps_navigation": maps_navigation,
+        "run_diagnostics": diagnostics,
+        "plan": plan,
+    }
+    environment = (
+        {} if infrastructure_error == "missing_script" else collect_environment(repository)
+    )
     results: list[SwiftTest] = []
+    manifest: dict[str, Any] | None = None
+    if not infrastructure_error:
+        try:
+            results = flatten_tests(read_test_results(bundle, "tests"))
+            if results:
+                failed = any(test.outcome == "failed" for test in results)
+                manifest = build_manifest(
+                    read_test_results(bundle, "summary"),
+                    results,
+                    run_id=run_id,
+                    # Use pytest's 1 for assertion failures, preserving the process exit code.
+                    exit_status=1 if failed else code,
+                    options=options,
+                    environment=environment,
+                )
+            else:
+                infrastructure_error = "no_tests"
+        except (OSError, ValueError, TypeError, OverflowError, subprocess.SubprocessError) as error:
+            infrastructure_error = "result_bundle"
+            print(f"Unable to read Swift results ({type(error).__name__}).", file=sys.stderr)
+    if manifest is None:
+        # No invented test outcomes. A missing bundle cannot establish which tests ran.
+        results = []
+        manifest = build_manifest(
+            {}, [], run_id=run_id, exit_status=code, options=options, environment=environment
+        )
+        manifest.update(
+            infrastructure_error=infrastructure_error,
+            started_at=started_at.isoformat(),
+            duration_seconds=round(elapsed, 6),
+            target={
+                "kind": "simulator",
+                "device_name": None if udid else device,
+                "platform_version": None if udid else os_version,
+                "model": None,
+            },
+            selection={"tests": tests},
+        )
+    if log.is_file():
+        manifest["xcodebuild_log"] = log.name
     report: bytes | None = None
     try:
-        results = flatten_tests(read_test_results(bundle, "tests"))
-        failed = any(test.outcome == "failed" for test in results)
-        manifest = build_manifest(
-            read_test_results(bundle, "summary"),
-            results,
-            run_id=run_id,
-            # Recorded with pytest's meanings (1: tests failed) so both runners read alike.
-            exit_status=1 if failed else code,
-            options={
-                "run_lifecycle": lifecycle,
-                "run_maps_navigation": maps_navigation,
-                "run_diagnostics": diagnostics,
-                "plan": plan,
-            },
-            environment=collect_environment(repository),
-        )
         problem = simulator_problem(
             message for test in results if test.outcome == "failed" for message in test.messages
         )
@@ -295,10 +345,11 @@ def run_swift(
             manifest["simulator_problem"] = problem
         (run_dir / "run.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         screenshots = _load_screenshots(bundle, run_dir / "screenshots", results)
-        report = render_report(manifest, results, label, screenshots, str(bundle)).encode()
+        evidence = str(bundle) if bundle.exists() else None
+        report = render_report(manifest, results, label, screenshots, evidence).encode()
         if len(report) > MAX_HTML_BYTES:
             # Still too big for email with every screenshot at its cap: drop the pictures.
-            report = render_report(manifest, results, label, None, str(bundle)).encode()
+            report = render_report(manifest, results, label, None, evidence).encode()
         (root / "report.html").write_bytes(report)
         print(f"HTML report: {root / 'report.html'}")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -312,19 +363,25 @@ def run_swift(
 
     delivery = {"status": "preview" if preview else "failed"}
     try:
-        status = manifest["exit_status"] if manifest is not None else code
+        status = manifest["exit_status"]
         subject, body = render_summary(
-            label, status, elapsed, manifest, exit_label="Exit status", evidence=SWIFT_EVIDENCE
+            label,
+            status,
+            elapsed,
+            manifest,
+            exit_label="Exit status",
+            evidence="See local run artifacts for details."
+            if infrastructure_error
+            else SWIFT_EVIDENCE,
         )
         body += f"Local run artifacts: {root}\n"
         if report is not None:
             body += f"HTML report attached as report.html. Local report: {root / 'report.html'}\n"
         else:
             body += "HTML attachment unavailable (the run could not be read).\n"
-        html_body = render_email_html(manifest, results, label) if manifest is not None else None
+        html_body = render_email_html(manifest, results, label)
         (root / "email.txt").write_text(body, encoding="utf-8")
-        if html_body is not None:
-            (root / "email.html").write_text(html_body, encoding="utf-8")
+        (root / "email.html").write_text(html_body, encoding="utf-8")
         if email:
             send_summary(
                 EmailSettings.load(email_config),

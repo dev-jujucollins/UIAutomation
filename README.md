@@ -47,10 +47,11 @@ a first run) and reused until Xcode or the XCUITest driver changes, so the defau
 | Files | `com.apple.DocumentsApp` | On My iPhone and Recently Deleted, and opt-in folder create/rename/delete/purge lifecycle |
 
 Messages tests do not send messages. Every Maps test temporarily sets the simulator
-location to Apple Park, Cupertino. Route previews still use explicit coordinates
-through the native Maps URL handler. An opt-in case starts and ends turn-by-turn
-guidance from My Location. Manual origin editing, real movement, and rerouting are
-outside current automated coverage.
+location to Apple Park, Cupertino. With location access denied, the route tests
+enter the Palace of Fine Arts as the origin, plan a round trip via Golden Gate
+Bridge, and compare driving and walking previews. An opt-in case starts and ends
+turn-by-turn guidance from My Location. Real movement and rerouting remain
+outside automated coverage.
 
 Safari's local-page tests use pages from `tests/integration/fixtures/site/`, served
 on `127.0.0.1` during the run, so they need no internet. The apple.com journey checks
@@ -109,10 +110,15 @@ Name apps to run only their tests, in either suite. App names are `settings`,
 
 ```bash
 uv run uiautomation smoke calendar maps --os 27.3
+uv run uiautomation smoke -m "not network"    # Offline subset of smoke tests
 uv run uiautomation locators reminders
 uv run uiautomation integration tests/integration/test_maps.py::test_place_directions_round_trip
 uv run uiautomation swift calendar          # CalendarTests
 ```
+
+For Python presets, `-m` narrows the suite's marker expression. An explicit
+test path or node ID replaces the preset selection and keeps its opt-in flags.
+A raw `-m` after `--` goes directly to pytest and overrides earlier markers.
 
 `uiautomation <command> -h` lists every option, grouped: the device (`--device`,
 `--os`, `--udid`), opt-in tests (`--lifecycle`, `--maps-navigation`,
@@ -144,8 +150,8 @@ once with the target's model and runtime and kept booted between runs), its own 
 and WebDriverAgent ports, and its own copy of the WebDriverAgent build. Device runs
 switch xdist to `--dist worksteal` so an idle worker takes queued tests. On an
 8-core Mac, `all -n 2` took about 7.6 minutes against 11–12 serially. Physical
-devices, remote Appium servers, `--run-lifecycle`, and `--run-maps-navigation` stay
-serial. See [setup](docs/setup.md#run-simulator-tests-in-parallel).
+devices, `--run-lifecycle`, and `--run-maps-navigation` stay serial.
+Remote Appium requires a physical device selected with `--udid`. See [setup](docs/setup.md#run-simulator-tests-in-parallel).
 
 ### Dark mode and large text
 
@@ -217,14 +223,14 @@ uv run pytest --run-integration --run-maps-navigation -m maps_navigation \
 
 # Create, change, and remove owned Calendar, Contacts, Reminders, Photos, and Files data
 uv run pytest --run-integration --run-lifecycle -m lifecycle \
-  --device-name "UIAutomation Worker 0 – iPhone 18 Pro 27.2" --timeout=600
+  --device-name "UIAutomation Lifecycle" --timeout=600
 
 # Environment observations, locator health, and accessibility labels
 uv run pytest --run-integration --run-diagnostics -m diagnostic
 ```
 
 Guidance and lifecycle cases need an explicitly named simulator and never run on
-physical devices; the parallel worker simulators are convenient disposable targets.
+physical devices. Use a [dedicated test simulator](docs/lifecycle-testing.md).
 Lifecycle tests generate unique names, register cleanup before creating anything, and
 remove only what they created. Diagnostics can accept an empty environment, so their
 results do not establish event or network correctness. See
@@ -243,6 +249,7 @@ listing those files, and HTML reports show the screenshot inline and link the re
 Use `--artifacts-dir PATH` to change the output root.
 
 ```bash
+uv run uiautomation dashboard                 # Open reports/dashboard.html after generation
 uv run uiautomation history --limit 15        # Recurring failures and slow setup
 uv run uiautomation history --flaky --runs 20 # Tests that keep flipping pass/fail
 uv run uiautomation history --json
@@ -256,20 +263,20 @@ comparison, reruns, locator health, and accessibility labels.
 
 ## Target selection and configuration
 
-Simulator name and runtime arguments are exact filters; either may be omitted. Among
-matching available iPhones, the model decides first, in this order:
+By default, Python and Swift use the newest available iOS version with a
+matching iPhone simulator, including installed betas. For example, an iPhone
+18 Pro on 27.3 wins over a booted 27.2 device. Newer runtimes are picked up
+automatically once a matching simulator exists. Use `--os 27.2` to pin a run.
 
-1. iPhone 18 Pro
-2. iPhone 17 Pro
-3. iPhone 16 Pro
-4. iPhone 15
+`--device` and `--os` are exact filters. Without a device name, standard
+iPhones take priority over custom devices and iPhone Duo. Within the newest
+matching runtime the preference order is iPhone 18 Pro, iPhone 17 Pro,
+iPhone 16 Pro, then iPhone 15. Remaining ties use device name and UDID.
+Parallel workers are only eligible when explicitly named.
 
-Within a model, its pinned runtime wins (iPhone 18 Pro / iOS 27.2, iPhone 17 Pro /
-iOS 26.4, then 26.2 and 26.0, iPhone 16 Pro / iOS 18.5, iPhone 15 / iOS 17.0), then the
-newest installed runtime. If no preferred model matches, the newest runtime wins, with
-name as the tie-breaker. Parallel-run worker simulators are never chosen by default.
-`uiautomation devices` shows the choice and the reason; explicit mismatches list
-available choices.
+`uiautomation devices` shows the selected simulator and why it won.
+`uiautomation devices --udid-only` prints its ID for scripts.
+An unavailable explicit target fails and lists the alternatives.
 
 | Option | Default | Behavior |
 | --- | --- | --- |
@@ -325,9 +332,11 @@ UIAutomation/
 │   │   ├── system_prompts.py     # Known permission prompts and their answers
 │   │   ├── settings/  calendar/  contacts/  messages/  maps/
 │   │   └── reminders/  safari/  photos/  files/
+│   ├── dashboard/                # Offline run history, timing and failure evidence
+│   ├── plugins/                  # Pytest hooks, drivers, app fixtures, timing and reports
 │   ├── utils/                    # Simulators, parallel slots, WDA, artifacts, history, email
 │   ├── cli.py                    # Presets, rerun, history, devices, doctor
-│   └── pytest_plugin.py          # CLI options, fixtures, collection, artifacts
+│   └── pytest_plugin.py          # Register plugins and validate the requested device
 ├── tests/
 │   ├── unit/                     # Device-free tests, including page contracts
 │   └── integration/              # One module per app, plus locator and label checks
@@ -422,13 +431,15 @@ uv run pytest
 uv build
 ```
 
-CI runs Ruff, Pyright, and unit tests with coverage on Linux (Python 3.12) for every
-push and pull request. The Mac smoke and journey workflows need a self-hosted Mac
-runner and the `ENABLE_SIMULATOR_CI` variable; without them they are skipped, and
-device suites run locally. See [CI setup](docs/ci.md).
+On each push and pull request, Linux checks formatting, lint, typing, Swift plans,
+integration test collection and Python 3.12 unit tests with branch coverage.
+Changes to Swift or shared Safari fixtures also trigger a hosted simulator build
+on pull requests and pushes to `main`. A dedicated Mac can run Swift and Appium
+smoke tests and the Appium journey suite. Scheduled runs require
+`ENABLE_SIMULATOR_CI=true`. See [CI setup](docs/ci.md).
 
-Runtime dependencies are Appium's Python client and Selenium; pytest, plugins,
-Ruff, and Pyright are development dependencies. `uv sync --no-dev` installs only
+Runtime dependencies are Appium's Python client and Selenium. Development tools
+include pytest, plugins, Ruff, Pyright and Pillow for Photos fixture checks. `uv sync --no-dev` installs only
 runtime dependencies. The wheel contains `uiautomation`; tests and scripts remain
 checkout utilities. Use `uv add <package>` or `uv add --dev <package>` to add one.
 

@@ -14,13 +14,15 @@ concurrency:
 
 jobs:
   smoke:
-    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_SIMULATOR_CI == 'true'
-    runs-on: [self-hosted, macOS, ARM64, uiautomation, xcode-27, ios-27]
-    timeout-minutes: 30
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'workflow_dispatch' || vars.ENABLE_SIMULATOR_CI == 'true')
+    runs-on: [self-hosted, macOS, ARM64, uiautomation, ios-27]
+    timeout-minutes: 60
     env:
       UV_PYTHON: "3.12"
       UIAUTOMATION_SIMULATOR: UIAutomation CI
-      UIAUTOMATION_RUNTIME: "27.2"
+      SWIFT_SMOKE_ARTIFACTS: artifacts/swift/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,22 +31,33 @@ jobs:
         with:
           enable-cache: true
       - run: uv python install 3.12
-      - run: uv sync --locked --no-editable --python 3.12
+      - id: setup
+        run: uv sync --locked --no-editable --refresh-package uiautomation --reinstall-package uiautomation --python 3.12
+      - name: Run Swift smoke tests
+        run: >-
+          uv run --no-editable uiautomation swift --plan Smoke
+          --device "$UIAUTOMATION_SIMULATOR"
+          --artifacts-dir "$SWIFT_SMOKE_ARTIFACTS"
       - name: Check the selected simulator and native tools
+        id: doctor
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: >-
           uv run --no-editable uiautomation doctor
-          --device-name "$UIAUTOMATION_SIMULATOR" --platform-version "$UIAUTOMATION_RUNTIME"
+          --device-name "$UIAUTOMATION_SIMULATOR"
           --headless-simulator
-      - name: Run simulator smoke cases serially
+      - name: Run Appium smoke tests serially
+        if: ${{ !cancelled() && steps.doctor.outcome == 'success' }}
         run: >-
           uv run --no-editable pytest tests/integration --run-integration
           -m smoke -n 0 --headless-simulator
-          --device-name "$UIAUTOMATION_SIMULATOR" --platform-version "$UIAUTOMATION_RUNTIME"
+          --device-name "$UIAUTOMATION_SIMULATOR"
           --timeout=600 --artifacts-dir=artifacts
           --junitxml=reports/simulator.xml --html=reports/simulator.html --self-contained-html
       - name: Summarize results
-        if: ${{ !cancelled() }}
-        run: uv run --no-editable python scripts/ci_report.py --summary "$GITHUB_STEP_SUMMARY" reports/*.xml
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: >-
+          uv run --no-editable python scripts/ci_report.py --summary "$GITHUB_STEP_SUMMARY"
+          --swift-smoke "$SWIFT_SMOKE_ARTIFACTS" reports/simulator.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:

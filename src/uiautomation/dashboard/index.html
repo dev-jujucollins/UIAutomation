@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>iOS run history · UIAutomation</title>
+  <style>{{dashboard.css}}</style>
+</head>
+<body>
+  <header><div class="wrap top">
+    <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#aaf1d2"/><path d="M6 17h5l3-8 5 15 3-7h4" fill="none" stroke="#11332f" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/></svg>UIAutomation</div>
+    <nav><a href="#summary">Overview</a><a href="#stability">Stability</a><a href="#evidence">Failures</a></nav>
+  </div></header>
+  <main class="wrap" id="summary">
+    <div class="heading"><div><h1>iOS run history</h1><p id="range" aria-live="polite"></p></div>
+      <form id="filters">
+        <label>Application<select id="app"><option value="">All apps</option></select></label>
+        <label>Runner<select id="runner"><option value="">Both runners</option></select></label>
+        <label>Runtime<select id="runtime"><option value="">All versions</option></select></label>
+        <button type="reset">Reset</button>
+      </form>
+    </div>
+    <noscript>Enable JavaScript to explore this local report.</noscript>
+    <p id="empty" hidden></p>
+    <div id="report">
+      <section id="metrics" aria-label="Summary"></section>
+      <section class="panel trend">
+        <div class="row"><h2 id="chartTitle">Pass rate by run</h2>
+          <div class="toggle"><button id="rates" aria-pressed="true">Pass rate</button><button id="times" aria-pressed="false">Duration</button></div>
+        </div>
+        <div id="plot"></div>
+        <div id="legend"></div>
+      </section>
+      <div class="columns">
+        <section class="panel">
+          <h2>iOS compatibility</h2>
+          <p>Pass rate by application and runtime</p>
+          <div class="scroll" id="matrix"></div>
+        </section>
+        <section class="panel">
+          <h2>Runner performance</h2>
+          <p>Median duration per passing test</p>
+          <div id="runners"></div>
+          <h3>Python setup time</h3>
+          <div id="operations"></div>
+        </section>
+      </div>
+      <section id="stability" class="panel">
+        <h2>Flaky test candidates</h2>
+        <p>Ranked by changes between pass and fail on the same target. Skips are excluded.</p>
+        <div id="flaky" class="scroll"></div>
+      </section>
+      <section id="evidence" class="panel">
+        <div class="row"><h2>Failures and diagnostics</h2><input aria-label="Find failures" type="search" placeholder="Find failures" id="search"></div>
+        <p>Newest first. Evidence opens from the local artifacts folder.</p>
+        <div id="failures"></div>
+        <button id="more" hidden>Show more failures</button>
+      </section>
+      <footer>UIAutomation &nbsp; / &nbsp; Local report &nbsp; · &nbsp; All dates in UTC</footer>
+    </div>
+  </main>
+  <script type="application/json" id="data">{{data}}</script>
+  <script>{{dashboard.js}}</script>
+</body>
+</html>

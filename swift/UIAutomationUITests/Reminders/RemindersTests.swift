@@ -7,8 +7,7 @@ final class RemindersTests: SystemAppTestCase {
 
     private var home: RemindersHome!
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func didLaunch() throws {
         home = RemindersHome(app: app)
         try home.waitUntilReady()
     }
@@ -35,17 +34,20 @@ final class RemindersTests: SystemAppTestCase {
 
     /// Reminders reaches its lists overview past first-launch screens. (smoke)
     func testRemindersHomeIsReady() throws {
+        try launchApp()
         XCTAssertGreaterThanOrEqual(try home.listCount(), 0)
     }
 
     /// The default list opens and Back returns to the overview. (journey)
     func testOpenDefaultListAndReturn() throws {
+        try launchApp()
         let list = try home.openList()
         _ = try list.goBack()
     }
 
     /// A typed then discarded reminder never reaches the list. (journey)
     func testDiscardedDraftCreatesNothing() throws {
+        try launchApp()
         let before = try home.listCount()
         let title = "UIAutomation draft \(randomToken(8))"
         // Register the discard before opening the test-owned sheet.
@@ -64,6 +66,7 @@ final class RemindersTests: SystemAppTestCase {
     /// (lifecycle, regression)
     func testReminderCreateCompleteDelete() throws {
         try RunOptions.requireLifecycle()
+        try launchApp()
         let title = "UIAutomation \(randomToken(12))"
         XCTAssertNil(try home.openList().state(title), "Generated title already exists")
         // Register cleanup before creating: only this exact generated title is ever deleted.
@@ -92,6 +95,7 @@ final class RemindersTests: SystemAppTestCase {
     /// Key controls of this screen still match. (diagnostic, locators)
     func testLocatorHealth() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         assertLocatorsFound([
             "Lists overview": home.listsNav,
             "New Reminder": home.newReminder,
@@ -103,6 +107,7 @@ final class RemindersTests: SystemAppTestCase {
     /// Every control on this screen has an accessibility label. (diagnostic, accessibility)
     func testAccessibilityLabels() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         try assertLabelled()
     }
 }

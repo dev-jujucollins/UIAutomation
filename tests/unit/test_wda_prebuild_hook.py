@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from uiautomation import pytest_plugin
+from uiautomation.plugins import simulator as pytest_plugin
 
 
 def _session(*fixturenames: tuple[str, ...], **options) -> SimpleNamespace:

@@ -50,6 +50,18 @@ SUITES = {
 MAX_HTML_BYTES = 10 * 1024 * 1024
 
 
+def filtered_preset(suite: str, markexpr: str) -> list[str]:
+    """Narrow a suite with the CLI marker while preserving pytest's raw overrides."""
+    selection = SUITES[suite].copy()
+    if "-m" not in selection:
+        return [*selection, "-m", markexpr]
+    # Pytest keeps only the last -m. Group both sides to preserve any "or" clauses.
+    index = selection.index("-m") + 1
+    if markexpr.strip():
+        selection[index] = f"({selection[index]}) and ({markexpr})"
+    return selection
+
+
 def _report_signature(path: Path) -> tuple[int, int, int] | None:
     """Identify an existing report so failed startup cannot attach a stale file."""
     try:
@@ -70,8 +82,8 @@ def run_suite(
 ) -> int:
     """Keep pytest's exit status even if configuration or email delivery fails.
 
-    ``selection`` replaces the suite's paths and markers with explicit test IDs; ``suite``
-    then only labels the run.
+    ``selection`` can specify explicit test IDs or a narrowed preset. In either case
+    ``suite`` only labels the run.
     """
     root = artifacts.resolve() / f"local-{uuid4().hex}"
     root.mkdir(parents=True)

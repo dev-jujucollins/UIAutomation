@@ -8,24 +8,26 @@ final class SettingsTests: SystemAppTestCase {
 
     private var home: SettingsHome!
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func didLaunch() throws {
         home = SettingsHome(app: app)
         try home.assertHomeVisuallyReady()
     }
 
     /// Settings launches to a visible, usable home screen. (smoke)
     func testSettingsAppLaunches() throws {
+        try launchApp()
         try home.assertHomeVisuallyReady()
     }
 
     func testNavigateToGeneral() throws {
+        try launchApp()
         let general = try home.goToGeneral()
         XCTAssertTrue(general.isOnGeneralPage)
     }
 
     /// General > About opens. (journey)
     func testNavigateToGeneralAbout() throws {
+        try launchApp()
         let general = try home.goToGeneral()
         XCTAssertTrue(general.isOnGeneralPage)
         let about = try general.goToAbout()
@@ -34,6 +36,7 @@ final class SettingsTests: SystemAppTestCase {
 
     /// Read device identity and OS version in one visit to About.
     func testAboutDeviceInformation() throws {
+        try launchApp()
         let about = try home.goToGeneral().goToAbout()
 
         let deviceName = try XCTUnwrap(about.deviceName(), "Device name missing")
@@ -53,6 +56,7 @@ final class SettingsTests: SystemAppTestCase {
     /// Key controls of this screen still match. (diagnostic, locators)
     func testLocatorHealth() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         assertLocatorsFound([
             "General row": home.generalCell,
             "Accessibility row": home.accessibilityCell,
@@ -63,6 +67,7 @@ final class SettingsTests: SystemAppTestCase {
     /// Every control on this screen has an accessibility label. (diagnostic, accessibility)
     func testAccessibilityLabels() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         try assertLabelled()
     }
 }

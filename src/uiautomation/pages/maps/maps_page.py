@@ -5,11 +5,10 @@ from __future__ import annotations
 import logging
 import re
 from typing import Literal, cast
-from urllib.parse import urlencode
 
 from appium.webdriver.webdriver import WebDriver
 from appium.webdriver.webelement import WebElement
-from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException
+from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
 
 from ...drivers.ios_driver import SystemApps
 from ..base_page import BasePage
@@ -53,6 +52,12 @@ class MapsPage(BasePage):
         '**/XCUIElementTypeButton[`name == "MultiTextView"`]',
     )
     WAYPOINTS = (BasePage.By.ACCESSIBILITY_ID, "WaypointNameText")
+    WAYPOINT_SEARCH = (BasePage.By.ACCESSIBILITY_ID, "WaypointSearchField")
+    WAYPOINT_RESULTS = (
+        BasePage.By.IOS_CLASS_CHAIN,
+        '**/XCUIElementTypeTable[`name == "RouteSearchResultsTableView"`]'
+        '/**/XCUIElementTypeButton[`name == "MultiTextView"`]',
+    )
     RECENTER = (BasePage.By.ACCESSIBILITY_ID, "UserLocationButton")
     MY_LOCATION = (BasePage.By.ACCESSIBILITY_ID, "My Location")
     APPLE_PARK_NEARBY = (
@@ -97,6 +102,7 @@ class MapsPage(BasePage):
         # Calls so far on each sheet that is still open, and the last step taken on it.
         self._sheet_attempts: dict[str, int] = {}
         self._sheet_last_step: dict[str, str] = {}
+        self._resumed_for_eta = False
 
     def dismiss_known_onboarding(self, permission: Literal["allow", "deny"] = "deny") -> bool:
         """Dismiss only recognized Maps prompts; leave unexpected alerts to fail.
@@ -120,6 +126,9 @@ class MapsPage(BasePage):
             attempt = self._sheet_attempts.get(heading, 0)
             self._sheet_attempts[heading] = attempt + 1
             if attempt >= len(STUCK_SHEET_STEPS):
+                if heading == ETA_SHEET and not self._resumed_for_eta:
+                    self._resume_after_eta_sheet(permission)
+                    return True
                 raise AssertionError(
                     f"Maps sheet {heading!r} stayed open after {attempt} attempts: "
                     + ", ".join(dict.fromkeys(STUCK_SHEET_STEPS))
@@ -135,6 +144,18 @@ class MapsPage(BasePage):
             self._take_sheet_step(heading, buttons, step)
             return True
         return False
+
+    def _resume_after_eta_sheet(self, permission: Literal["allow", "deny"]) -> None:
+        """Expose a blocked widget prompt once, even if the sheet arrived during search."""
+        self._resumed_for_eta = True
+        LOGGER.warning("Checking for a pending system prompt behind the Maps ETA sheet")
+        self.driver.execute_script("mobile: pressButton", {"name": "home"})
+        try:
+            answer_system_prompt(self.driver, "Maps", permission)
+        finally:
+            self.driver.activate_app(SystemApps.MAPS.value)
+        self._sheet_attempts.pop(ETA_SHEET, None)
+        self._sheet_last_step.pop(ETA_SHEET, None)
 
     def _take_sheet_step(self, heading: str, buttons: tuple[str, ...], step: str) -> None:
         """Carry out one step of STUCK_SHEET_STEPS on an open sheet."""
@@ -176,12 +197,21 @@ class MapsPage(BasePage):
                 return None
             return self._visible(locator)
 
-        return cast(WebElement, self._get_wait(self.NETWORK_TIMEOUT).until(ready))
+        return cast(
+            WebElement,
+            self._get_wait(self.NETWORK_TIMEOUT).until(ready, f"Maps never showed {locator[1]}"),
+        )
 
     def wait_until_ready(self, permission: Literal["allow", "deny"] = "deny") -> None:
         """Require a home card and usable search field."""
-        self.ready_control(self.HOME, permission)
-        self.ready_control(self.SEARCH, permission)
+
+        # Check for onboarding once per poll, then require both controls together.
+        def ready(_: object) -> bool:
+            if self.dismiss_known_onboarding(permission):
+                return False
+            return bool(self._visible(self.HOME) and self._visible(self.SEARCH))
+
+        self._get_wait(self.NETWORK_TIMEOUT).until(ready)
 
     def recenter_at_apple_park(self) -> None:
         """Center the map on simulated location and require nearby Apple Park."""
@@ -248,58 +278,112 @@ class MapsPage(BasePage):
         self.ready_control(self.DIRECTIONS).click()
         self.ready_control(self.ROUTE)
 
-    def preview_route(self, origin: tuple[float, float], destination: tuple[float, float]) -> None:
-        """Open a driving preview with explicit coordinates via the Maps URL handler."""
-        for latitude, longitude in (origin, destination):
-            if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
-                raise ValueError("Route coordinates out of range")
-        params = urlencode(
-            {
-                "saddr": f"{origin[0]},{origin[1]}",
-                "daddr": f"{destination[0]},{destination[1]}",
-                "dirflg": "d",
-            }
+    def choose_waypoint(
+        self, row: Literal["Choose an origin", "Add Stop"], place: str, city: str
+    ) -> None:
+        """Edit the named planner row and select the matching place in this city."""
+        # The first tappable row can be the destination even when the origin is blank.
+        self.ready_control(
+            (self.By.IOS_PREDICATE, f"name == 'WaypointNameText' AND label == '{row}'")
+        ).click()
+        field = self.ready_control(self.WAYPOINT_SEARCH)
+        field.click()
+        field.send_keys(f"{place} {city}")
+
+        def match(_: object) -> WebElement | None:
+            if self.dismiss_known_onboarding():
+                return None
+            for result in self.driver.find_elements(*self.WAYPOINT_RESULTS):
+                try:
+                    if not result.is_displayed():
+                        continue
+                    label = result.get_attribute("label")
+                except StaleElementReferenceException:
+                    continue
+                if isinstance(label, str):
+                    title, *details = label.split(", ")
+                    if title == place and city in details and "Search Nearby" not in details:
+                        return result
+            return None
+
+        result = self._get_wait(self.NETWORK_TIMEOUT).until(
+            match, f"Maps never offered {place} in {city} for {row}"
         )
-        self.driver.execute_script(
-            "mobile: deepLink",
-            {"url": f"http://maps.apple.com/?{params}", "bundleId": SystemApps.MAPS.value},
-        )
+        cast(WebElement, result).click()
         self.ready_control(self.ROUTE)
-        self.route_summary()
 
     def waypoints(self) -> list[str]:
         """Read ordered endpoint labels, excluding the Add Stop affordance."""
-        return [
-            str(element.get_attribute("label"))
-            for element in self.driver.find_elements(*self.WAYPOINTS)
-            if element.is_displayed() and element.get_attribute("label") != "Add Stop"
-        ]
+        labels = []
+        for element in self.driver.find_elements(*self.WAYPOINTS):
+            if element.is_displayed():
+                label = element.get_attribute("label")
+                if label != "Add Stop":
+                    labels.append(str(label))
+        return labels
+
+    def require_waypoints(self, *expected: str) -> None:
+        """Wait for the exact ordered route, including any return stop."""
+        actual: list[str] = []
+
+        def matches(_: object) -> bool:
+            nonlocal actual
+            try:
+                actual = self.waypoints()
+            except StaleElementReferenceException:
+                return False
+            return actual == list(expected)
+
+        try:
+            self._get_wait(None).until(matches)
+        except TimeoutException as error:
+            raise AssertionError(f"Expected Maps stops {list(expected)}, found {actual}") from error
 
     @staticmethod
-    def valid_summary(label: str) -> bool:
-        """Require positive duration and distance without fixing live ETA values."""
+    def _metrics(label: str) -> tuple[str, str] | None:
+        """Read positive travel time and distance, ignoring ETA and route badges."""
         duration = re.search(r"(\d+(?:\.\d+)?)\s*(?:min|hr|hour|day)\b", label)
         distance = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:mi|km|ft|m)\b", label)
-        return bool(
+        if (
             duration
             and float(duration[1]) > 0
             and distance
             and float(distance[1].replace(",", "")) > 0
-        )
+        ):
+            return duration[0], distance[0]
+        return None
 
-    def route_summary(self) -> str:
-        """Wait for visible route duration and distance; errors cannot pass as routes."""
+    @staticmethod
+    def valid_summary(label: str) -> bool:
+        """Require positive duration and distance without fixing live ETA values."""
+        return MapsPage._metrics(label) is not None
+
+    def route_summary(self, *, previous: str | None = None) -> str:
+        """Wait for a valid route, rejecting a previous mode's lingering metrics."""
+        old_metrics = self._metrics(previous) if previous else None
 
         def summary(_: object) -> str | bool:
-            self.dismiss_known_onboarding()
+            if self.dismiss_known_onboarding():
+                return False
             for locator in (self.ROUTE_SUMMARY, self.ROUTE_SUMMARY_LEGACY):
-                element = self._visible(locator)
-                label = element.get_attribute("label") if element else None
-                if isinstance(label, str) and self.valid_summary(label):
+                try:
+                    element = self._visible(locator)
+                    label = element.get_attribute("label") if element else None
+                except StaleElementReferenceException:
+                    return False
+                if (
+                    isinstance(label, str)
+                    and (metrics := self._metrics(label))
+                    and metrics != old_metrics
+                ):
                     return label
             return False
 
-        return str(self._get_wait(self.NETWORK_TIMEOUT).until(summary))
+        return str(
+            self._get_wait(self.NETWORK_TIMEOUT).until(
+                summary, f"Maps never showed fresh route time and distance (previous: {previous!r})"
+            )
+        )
 
     def start_navigation(self, destination: str) -> str:
         """Start simulated guidance and require a maneuver and destination tray."""
@@ -321,26 +405,42 @@ class MapsPage(BasePage):
         self.ready_control(self.END_ROUTE).click()
         self.ready_control(self.PLACE)
 
-    def select_mode(self, mode: Literal["drive", "walk"]) -> str:
-        """Switch route mode and require its selected state and valid route data."""
+    def select_mode(self, mode: Literal["drive", "walk"], *, previous: str | None = None) -> str:
+        """Select a mode once and wait for its preview to finish updating."""
         locator = (self.By.ACCESSIBILITY_ID, self.MODES[mode])
-        self.ready_control(locator).click()
-        self._get_wait(None).until(
-            lambda _: self.find_element(locator).get_attribute("value") == "1"
-        )
-        return self.route_summary()
+        button = self.ready_control(locator)
+        if button.get_attribute("value") != "1":
+            button.click()
+
+        def selected(_: object) -> bool:
+            try:
+                control = self._visible(locator)
+                return control is not None and control.get_attribute("value") == "1"
+            except StaleElementReferenceException:
+                return False
+
+        self._get_wait(None).until(selected, f"Maps never selected {mode}")
+        return self.route_summary(previous=previous)
 
     def close_to_home(self) -> None:
         """Dismiss owned route/place/search sheets with a bounded cleanup loop."""
-        for _ in range(6):
+        closed = 0
+
+        def at_home(_: object) -> bool:
+            nonlocal closed
+            # Only actual close taps count against the card limit.
             if self.dismiss_known_onboarding():
-                continue
+                return False
             close = self._visible(self.CARD_CLOSE) or self._visible(self.SEARCH_CLOSE)
-            if close:
+            if close is None:
+                return bool(self._visible(self.HOME) and self._visible(self.SEARCH))
+            if closed >= 6:
+                raise AssertionError("Maps cleanup exceeded six sheet dismissals")
+            closed += 1
+            try:
                 close.click()
-                continue
-            if self._visible(self.HOME) and self._visible(self.SEARCH):
-                self.wait_until_ready()
-                return
-            raise NoSuchElementException("Maps cleanup found no known sheet or home controls")
-        raise AssertionError("Maps cleanup exceeded six sheet dismissals")
+            except StaleElementReferenceException:
+                pass  # A closing card can disappear between lookup and tap.
+            return False
+
+        self._get_wait(self.NETWORK_TIMEOUT).until(at_home, "Maps cleanup did not reach home")

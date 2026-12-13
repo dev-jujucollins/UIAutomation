@@ -157,12 +157,16 @@ def render_summary(
         5: "NO TESTS",
         130: "INTERRUPTED",
     }.get(exit_code, "ERROR")
+    if manifest and manifest.get("infrastructure_error"):
+        status = "ERROR"
     subject = f"[UIAutomation] {status} — {suite}"
     lines = [subject, f"{exit_label}: {exit_code}", f"Elapsed: {elapsed:.1f}s"]
     if manifest is None:
         lines.append("No run manifest available. Test startup or collection may have failed.")
     else:
         lines.append(f"Run: {manifest.get('run_id', 'unknown')}")
+        if manifest.get("infrastructure_error"):
+            lines.append(f"Infrastructure error: {manifest['infrastructure_error']}")
         if manifest.get("simulator_problem"):
             lines.append(f"Simulator problem: {manifest['simulator_problem']}")
         summary = manifest.get("summary", {})

@@ -66,28 +66,35 @@ enum SystemPrompts {
     static func answer(
         in app: XCUIApplication, context: String, permission: Permission = .deny
     ) throws -> Bool {
-        // Permission alerts belong to SpringBoard; app-owned alerts belong to the app.
+        // SpringBoard can stack Contacts over Location. The first alert in the
+        // hierarchy can be the covered one, and both have a "Don’t Allow" button.
+        // Bind to each alert by identity so a transition cannot redirect the tap.
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for host in [app, springboard] {
-            let alert = host.alerts.firstMatch
-            // One snapshot, so an alert that is animating away can't fail the test by
-            // disappearing between two reads; it is checked again on the next poll.
-            guard alert.exists, let snapshot = try? alert.snapshot() else { continue }
-            // iOS 27 permission alerts identify themselves by service ID
-            // (kTCCServiceAddressBook-staged-alert); the label is the visible title.
-            let title = snapshot.label.isEmpty ? snapshot.identifier : snapshot.label
-            guard let answer = answers[normalize(title)] else {
-                throw PageError("Unexpected \(context) alert: \(title)")
+        for host in [springboard, app] {
+            let alerts = host.alerts.allElementsBoundByAccessibilityElement
+            for alert in alerts {
+                guard let snapshot = try? alert.snapshot(),
+                      !snapshot.frame.isEmpty, ScreenBounds.frame.intersects(snapshot.frame)
+                else { continue }
+                // Staged permissions use a service ID. The label holds the title.
+                let title = snapshot.label.isEmpty ? snapshot.identifier : snapshot.label
+                guard let answer = answers[normalize(title)] else {
+                    throw PageError("Unexpected \(context) alert: \(title)")
+                }
+                let wanted = normalize(answer.button(for: permission))
+                guard let label = buttonLabels(in: snapshot).first(where: { normalize($0) == wanted })
+                else {
+                    throw PageError("Known \(context) prompt has no '\(wanted)' button: \(title)")
+                }
+                let buttons = alert.buttons.matching(NSPredicate(format: "label == %@", label))
+                guard let button = buttons.allElementsBoundByAccessibilityElement.first(where: {
+                    $0.isVisible
+                }) else { continue }
+                button.tap()
+                return true
             }
-            let wanted = normalize(answer.button(for: permission))
-            let labels = buttonLabels(in: snapshot)
-            guard let label = labels.first(where: { normalize($0) == wanted }) else {
-                throw PageError("Known \(context) prompt has no '\(wanted)' button: \(title)")
-            }
-            let button = alert.buttons[label].firstMatch
-            guard button.exists else { return false }
-            button.tap()
-            return true
+            // Never tap through a transitioning SpringBoard alert into the app.
+            if !alerts.isEmpty { return false }
         }
         return false
     }

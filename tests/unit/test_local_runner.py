@@ -11,6 +11,49 @@ from uiautomation.cli import main
 from uiautomation.utils import local_runner
 
 
+@pytest.mark.parametrize(
+    "suite, expected",
+    [
+        ("smoke", "(smoke) and (settings or maps)"),
+        ("journey", "(journey and not lifecycle and not maps_navigation) and (settings or maps)"),
+        ("locators", "(locators) and (settings or maps)"),
+        ("integration", "settings or maps"),
+    ],
+)
+def test_marker_narrows_preset_without_changing_later_runs(
+    tmp_path, monkeypatch, suite, expected
+) -> None:
+    run = MagicMock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(local_runner.subprocess, "run", run)
+    original = local_runner.SUITES[suite].copy()
+    assert main([suite, "-m", "settings or maps", "--artifacts-dir", str(tmp_path)]) == 0
+    args = run.call_args.args[0][3:]  # skip python -m pytest
+    assert args.count("-m") == 1
+    assert args[args.index("-m") + 1] == expected
+    assert ("--run-diagnostics" in args) == ("--run-diagnostics" in original)
+    assert local_runner.SUITES[suite] == original
+
+
+def test_raw_markers_can_override_a_narrowed_preset(tmp_path, monkeypatch) -> None:
+    run = MagicMock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(local_runner.subprocess, "run", run)
+    args = ["smoke", "-m", "settings", "--artifacts-dir", str(tmp_path)]
+    assert main([*args, "--", "-m", "maps"]) == 0
+    command = run.call_args.args[0][3:]
+    assert command[command.index("-m") :][:4] == ["-m", "(smoke) and (settings)", "-m", "maps"]
+
+
+def test_explicit_test_replaces_preset_and_preserves_cli_marker(tmp_path, monkeypatch) -> None:
+    run = MagicMock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(local_runner.subprocess, "run", run)
+    target = "tests/integration/test_settings.py::TestSettingsNavigation::test_navigate_to_general"
+    args = ["smoke", target, "-m", "settings", "--artifacts-dir", str(tmp_path)]
+    assert main(args) == 0
+    command = run.call_args.args[0][3:]
+    assert target in command and "smoke" not in command
+    assert command[command.index("-m") + 1] == "settings"
+
+
 def fake_pytest(command, **kwargs):
     root = Path(command[command.index("--artifacts-dir") + 1])
     manifest = root / "current"

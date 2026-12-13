@@ -9,8 +9,9 @@ import textwrap
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from uiautomation.dashboard import write_dashboard
 from uiautomation.utils.doctor import diagnose_environment, format_report
-from uiautomation.utils.local_runner import SUITES, run_suite
+from uiautomation.utils.local_runner import SUITES, filtered_preset, run_suite
 from uiautomation.utils.run_compare import compare_runtimes, format_comparison, has_regressions
 from uiautomation.utils.run_history import (
     failed_tests,
@@ -73,7 +74,7 @@ _OPTIONS: tuple[_Option, ...] = (
     _Option(
         "--os",
         "--platform-version",
-        "iOS version, e.g. 27.3 (default: see `uiautomation devices`)",
+        "iOS version, e.g. 27.3 (default: latest matching simulator)",
         TARGET,
         ("--platform-version",),
         "VERSION",
@@ -353,6 +354,7 @@ _SECTIONS: dict[str, dict[str, str]] = {
         "compare": "Compare test results and screens between two iOS versions",
     },
     "Results and setup": {
+        "dashboard": "Build an offline HTML dashboard of iOS runs",
         "history": "Pass/fail history of recent runs (--flaky for flaky tests)",
         "devices": "List simulators and show which one a run would use",
         "doctor": "Check that this Mac is ready to run tests",
@@ -475,11 +477,14 @@ def _add_swift(commands) -> None:
     groups[TARGET].add_argument(
         "--device",
         metavar="NAME",
-        help='Simulator name (default: "iPhone 18 Pro")',
+        help="Simulator name (default: see `uiautomation devices`)",
     )
     swift.add_argument("--device-name", dest="device", help=argparse.SUPPRESS)
     groups[TARGET].add_argument(
-        "--os", dest="os_version", metavar="VERSION", help="iOS version (default: 27.2)"
+        "--os",
+        dest="os_version",
+        metavar="VERSION",
+        help="iOS version (default: latest matching simulator)",
     )
     swift.add_argument("--platform-version", dest="os_version", help=argparse.SUPPRESS)
     groups[TARGET].add_argument(
@@ -550,6 +555,24 @@ def _add_tools(commands) -> None:
     )
     compare.add_argument("--json", **as_json)
 
+    dashboard = _command(
+        commands,
+        "dashboard",
+        "[options]",
+        "examples:\n  uiautomation dashboard\n  uiautomation dashboard --runs 50 --output reports/recent.html",
+    )
+    dashboard.add_argument("--artifacts-dir", **artifacts)
+    dashboard.add_argument(
+        "--output",
+        type=Path,
+        default=Path("reports/dashboard.html"),
+        metavar="FILE",
+        help="HTML file to generate (default: reports/dashboard.html)",
+    )
+    dashboard.add_argument(
+        "--runs", type=int, metavar="N", help="Most recent N completed iOS runs (default: all)"
+    )
+
     history = _command(
         commands,
         "history",
@@ -575,7 +598,11 @@ def _add_tools(commands) -> None:
         "examples:\n  uiautomation devices\n  uiautomation devices --os 27.3",
     )
     _add_target(devices, "Resolve this simulator name", "Resolve this iOS version")
-    devices.add_argument("--json", **as_json)
+    output = devices.add_mutually_exclusive_group()
+    output.add_argument("--json", **as_json)
+    output.add_argument(
+        "--udid-only", action="store_true", help="Print only the selected simulator ID"
+    )
 
     doctor = _command(
         commands,
@@ -654,11 +681,16 @@ def main(argv: list[str] | None = None) -> int:
         if tests and args.command == "rerun":
             parser.error("rerun takes app names; it reruns the latest run's failures")
     if args.command == "run" or args.command in SUITES:
+        selection = {}
+        if tests:
+            # Named tests replace the preset's paths and markers but keep its switches.
+            selection["selection"] = [*tests, *_suite_flags(args.suite)]
+        elif args.markexpr is not None and "-m" in SUITES[args.suite]:
+            selection["selection"] = filtered_preset(args.suite, args.markexpr)
+            args.markexpr = None
         forwarded = _forward_options(args)
         if any(arg == "--artifacts-dir" or arg.startswith("--artifacts-dir=") for arg in forwarded):
             parser.error("Set --artifacts-dir before -- so the runner owns its report directory")
-        # Named tests replace the preset's paths and markers but keep its switches.
-        selection = {"selection": [*tests, *_suite_flags(args.suite)]} if tests else {}
         return run_suite(
             args.suite,
             forwarded,
@@ -671,6 +703,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "rerun":
         return _rerun(args, parser)
     if args.command == "swift":
+        if (args.lifecycle or args.maps_navigation) and not any(
+            value and value.strip() for value in (args.device, args.udid)
+        ):
+            parser.error(
+                "Swift lifecycle and navigation require an explicit simulator (--device or --udid)"
+            )
         return run_swift(
             swift_targets(args.tests),
             args.artifacts_dir,
@@ -687,6 +725,15 @@ def main(argv: list[str] | None = None) -> int:
             extra=passthrough,
             verbose=args.verbose,
         )
+    if args.command == "dashboard":
+        if not args.artifacts_dir.is_dir():
+            parser.error("--artifacts-dir must be an existing directory")
+        try:
+            count = write_dashboard(args.artifacts_dir, args.output, args.runs)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(f"Dashboard for {count} iOS runs: {args.output.resolve()}")
+        return 0
     if args.command == "history":
         if args.limit < 1:
             parser.error("--limit must be positive")
@@ -732,6 +779,12 @@ def main(argv: list[str] | None = None) -> int:
             target, reason = select_simulator(available, args.device_name, args.platform_version)
         except RuntimeError as error:
             reason = str(error)
+        if args.udid_only:
+            if target is None:
+                print(reason, file=sys.stderr)
+                return 1
+            print(target.udid)
+            return 0
         if args.json:
             print(
                 json.dumps(

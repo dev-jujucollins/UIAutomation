@@ -6,10 +6,26 @@ from dataclasses import dataclass
 
 import pytest
 
+from uiautomation.utils.simulator_control import reserve_simulator_pool
+
 # Serial runs keep Appium's defaults (4723, 8100, 9100); slots start above them.
 _APPIUM_BASE = 4730
 _WDA_BASE = 8110
 _MJPEG_BASE = 9110
+
+
+def reserve_simulators(config: pytest.Config) -> None:
+    """Reserve this Mac user's simulator pool until pytest has torn down every worker.
+
+    The controller owns the lock. A second checkout has different build files, but
+    uses the same simulator names and ports. Keep the lock file in place so all
+    contenders open the same inode, even when a previous controller crashed.
+    """
+    try:
+        lock = reserve_simulator_pool()
+    except OSError as error:
+        raise pytest.UsageError(str(error)) from error
+    config.add_cleanup(lock.close)
 
 
 @dataclass(frozen=True)

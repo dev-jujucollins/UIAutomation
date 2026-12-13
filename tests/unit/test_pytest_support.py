@@ -79,6 +79,7 @@ def test_quiet_and_verbose_keep_pytest_output(tmp_path: Path) -> None:
 def harness(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.Pytester:
     """Run real pytest hooks in a disposable project with no real device."""
     monkeypatch.setenv("PYTHONPATH", str(ROOT))
+    monkeypatch.setenv("HOME", str(pytester.path))
     pytester.makeconftest((ROOT / "conftest.py").read_text())
     pytester.makeini(
         "[pytest]\nmarkers =\n unit\n integration\n diagnostic\n real_device\n journey\n"
@@ -420,7 +421,7 @@ def test_session_start_gets_extra_time_once(harness, fixture: str) -> None:
     """Only the first test to start the shared session gets the start-up budget."""
     harness.makepyfile(f"""
 import time, pytest
-from uiautomation.pytest_plugin import SESSION_STARTING
+from uiautomation.plugins.state import SESSION_STARTING
 @pytest.fixture(scope="session")
 def {fixture}(request):
     request.config.stash[SESSION_STARTING] = True
@@ -496,3 +497,36 @@ def test_app_option_keeps_only_that_apps_tests(harness) -> None:
         test_locator_health="def test_maps_home_locators(): pass\ndef test_calendar_home_locators(): pass",
     )
     harness.runpytest_subprocess("--app", "maps", "-q").assert_outcomes(passed=2, deselected=2)
+
+
+def test_remote_simulator_rejected_before_reserving_local_resources(harness) -> None:
+    harness.makepyfile("def test_sample(): pass")
+    result = harness.runpytest_subprocess(
+        "--run-integration", "--appium-server", "http://ci.invalid:4723", "-q"
+    )
+    assert result.ret == 4
+    assert "Remote Appium requires --udid" in result.stderr.str()
+    assert not (harness.path / "Library/Caches/UIAutomation/simulators.lock").exists()
+
+
+@pytest.mark.parametrize("workers", ["0", "1"])
+def test_durations_survive_failed_setup_and_workers(harness, workers) -> None:
+    harness.makepyfile("""
+import pytest
+from uiautomation.plugins.timing import measure
+@pytest.fixture
+def broken():
+    with measure("launch"):
+        raise RuntimeError("cannot launch")
+def test_launch(broken): pass
+def test_ok():
+    with measure("readiness"): pass
+""")
+    harness.runpytest_subprocess("-q", "-n", workers).assert_outcomes(passed=1, errors=1)
+    runs = [json.loads(f.read_text()) for f in harness.path.glob("artifacts/*/run.json")]
+    phases = next(r["results"] for r in runs if r["worker"] is None)
+    recorded = {r["phase"]: r["operation_seconds"] for r in phases if "operation_seconds" in r}
+    assert set(recorded) == {"setup", "call"}
+    assert set(recorded["setup"]) == {"launch"}
+    assert set(recorded["call"]) == {"readiness"}
+    assert recorded["setup"]["launch"] >= 0

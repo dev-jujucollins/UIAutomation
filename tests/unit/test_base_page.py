@@ -30,9 +30,10 @@ def test_invisibility_returns_boolean_when_selenium_returns_an_element() -> None
     assert page.wait_for_invisible(("accessibility id", "label")) is True
 
 
-def quick_page(driver: MagicMock) -> BasePage:
+def quick_page(driver: MagicMock, *, timeout: float = 2) -> BasePage:
+    """Allow scheduling delays when a test needs multiple successful polls."""
     page = BasePage(driver)
-    page._wait = WebDriverWait(driver, 0.02, poll_frequency=0.001)
+    page._wait = WebDriverWait(driver, timeout, poll_frequency=0.001)
     return page
 
 
@@ -76,7 +77,7 @@ def test_switch_requires_confirmed_state(initial: str | None, expected_clicks: i
     driver.find_element.return_value = switch
     switch.get_attribute.return_value = initial
     with pytest.raises(TimeoutException, match="did not reach value"):
-        quick_page(driver).set_switch_state(("accessibility id", "switch"), True)
+        quick_page(driver, timeout=0.02).set_switch_state(("accessibility id", "switch"), True)
     assert switch.click.call_count == expected_clicks
 
 

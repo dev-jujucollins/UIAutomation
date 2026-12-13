@@ -23,7 +23,7 @@ uv run pytest --run-integration -m "files and not lifecycle"
 
 # Folder lifecycle on a disposable simulator
 uv run pytest --run-integration --run-lifecycle -m "files and lifecycle" \
-  --device-name "UIAutomation Worker 0 – iPhone 18 Pro 27.2" --timeout=300
+  --device-name "UIAutomation Lifecycle" --timeout=300
 ```
 
 The lifecycle test creates `UIAutomation <hex>`, relaunches, renames it, relaunches,

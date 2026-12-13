@@ -49,7 +49,7 @@ def test_lifecycle_guard_precedes_data_access(
 ) -> None:
     from unittest.mock import MagicMock
 
-    from uiautomation import pytest_plugin
+    from uiautomation.plugins import driver as pytest_plugin
 
     request = MagicMock()
     options = {"--run-lifecycle": enabled, "--device-name": device_name}

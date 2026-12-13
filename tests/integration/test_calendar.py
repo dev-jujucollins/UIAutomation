@@ -162,19 +162,7 @@ class TestCalendarDates:
 @pytest.mark.calendar
 @pytest.mark.onboarding
 class TestCalendarOnboarding:
-    """
-    Tests for Calendar app first-time onboarding screens.
-
-    These tests verify the onboarding flow that appears when Calendar
-    is launched for the first time on a fresh device/simulator.
-
-    To test on a fresh simulator, erase the simulator first:
-        xcrun simctl erase "iPhone 18 Pro"
-
-    Then run:
-        uv run pytest --run-integration tests/integration/test_calendar.py::TestCalendarOnboarding -v \
-            --device-name "iPhone 18 Pro" --platform-version "27.0"
-    """
+    """Run this case first on a fresh simulator to exercise onboarding."""
 
     def test_onboarding_dismissal_reaches_home(self, request, driver, app_launcher: AppLauncher):
         """
@@ -191,8 +179,11 @@ class TestCalendarOnboarding:
         onboarding = CalendarOnboardingPage(driver)
 
         # Dismiss all onboarding screens (location + notifications permissions)
-        result = onboarding.dismiss_all_onboarding()
-        assert result is True
+        assert onboarding.dismiss_all_onboarding(timeout=onboarding.LAUNCH_TIMEOUT), (
+            "Calendar did not reach home"
+        )
+        if not onboarding.dismissed_prompt:
+            pytest.skip("No first-launch prompt appeared. Run on a fresh simulator.")
 
         # Verify we can now see the calendar home
         calendar_home = CalendarHomePage(driver)

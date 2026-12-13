@@ -9,8 +9,8 @@ import XCTest
 final class MapsTests: SystemAppTestCase {
     override class var bundleID: String { MapsPage.bundleID }
 
-    private static let origin = CLLocationCoordinate2D(latitude: 37.8029, longitude: -122.4484)
-    private static let destination = CLLocationCoordinate2D(latitude: 37.8199, longitude: -122.4783)
+    private static let palace = "Palace of Fine Arts"
+    private static let city = "San Francisco"
     private static let bridgeQuery = "Golden Gate Bridge San Francisco"
     private static let bridge = "Golden Gate Bridge"
 
@@ -38,8 +38,14 @@ final class MapsTests: SystemAppTestCase {
     // pytest parametrizes these over values; XCTest gets one method per case.
 
     /// Both location decisions permit manual place search and dismissal. (smoke)
-    func testLaunchAndSearchWithLocationDenied() throws { try launchAndSearch(.deny) }
-    func testLaunchAndSearchWithLocationAllowed() throws { try launchAndSearch(.allow) }
+    func testLaunchAndSearchWithLocationDenied() throws {
+        try launchApp()
+        try launchAndSearch(.deny)
+    }
+    func testLaunchAndSearchWithLocationAllowed() throws {
+        try launchApp()
+        try launchAndSearch(.allow)
+    }
 
     private func launchAndSearch(_ permission: Permission) throws {
         let maps = try maps(permission)
@@ -49,9 +55,11 @@ final class MapsTests: SystemAppTestCase {
 
     /// Search input can be replaced, cleared, and canceled without selecting a result.
     func testEditClearAndCancelSearchPlace() throws {
+        try launchApp()
         try editClearAndCancelSearch("Golden Gate Bridge")
     }
     func testEditClearAndCancelSearchAddress() throws {
+        try launchApp()
         try editClearAndCancelSearch("1 Ferry Building San Francisco")
     }
 
@@ -66,32 +74,43 @@ final class MapsTests: SystemAppTestCase {
         try maps.closeToHome()
     }
 
-    /// Place identity and Directions entry remain usable with location denied. (journey)
-    func testPlaceDirectionsRoundTrip() throws {
-        let maps = try maps()
+    /// Plan a real route through the place card with location access denied.
+    private func planDrive(_ maps: MapsPage) throws -> String {
         try maps.searchPlace(Self.bridgeQuery, expectedName: Self.bridge)
         try maps.openDirections()
-        XCTAssertEqual(maps.waypoints(), ["Choose an origin", Self.bridge])
+        try maps.chooseWaypoint(.origin, place: Self.palace, city: Self.city)
+        let driving = try maps.selectMode(.drive)
+        try maps.requireWaypoints([Self.palace, Self.bridge])
+        return driving
+    }
+
+    /// Drive from the Palace of Fine Arts to the bridge and back to the Palace. (journey)
+    func testPlaceDirectionsRoundTrip() throws {
+        try launchApp()
+        let maps = try maps()
+        let outbound = try planDrive(maps)
+        try maps.chooseWaypoint(.addStop, place: Self.palace, city: Self.city)
+        let roundTrip = try maps.selectMode(.drive, previous: outbound)
+        try maps.requireWaypoints([Self.palace, Self.bridge, Self.palace])
+        XCTAssertTrue(roundTrip.components(separatedBy: ", ").contains("1 stop"), roundTrip)
         try maps.closeToHome()
     }
 
-    /// Fixed endpoints produce driving and walking previews with valid metrics. (journey)
+    /// Drive, walk, and drive again with fresh metrics for the same two places. (journey)
     func testRoutePreviewAndTravelModes() throws {
+        try launchApp()
         let maps = try maps()
-        try maps.previewRoute(from: Self.origin, to: Self.destination)
-        let endpoints = maps.waypoints()
-        XCTAssertEqual(endpoints.count, 2, "\(endpoints)")
-        XCTAssertEqual(endpoints.first, "Palace of Fine Arts")
-        XCTAssertTrue(endpoints.last?.hasPrefix(Self.bridge) ?? false, "\(endpoints)")
-        let driving = try maps.selectMode(.drive)
-        let walking = try maps.selectMode(.walk)
-        XCTAssertNotEqual(walking, driving, "Walking still exposes the driving summary")
-        try maps.selectMode(.drive)
+        let driving = try planDrive(maps)
+        let walking = try maps.selectMode(.walk, previous: driving)
+        try maps.requireWaypoints([Self.palace, Self.bridge])
+        try maps.selectMode(.drive, previous: walking)
+        try maps.requireWaypoints([Self.palace, Self.bridge])
         try maps.closeToHome()
     }
 
     /// Two complete search/dismiss cycles leave no blocking route or place card. (journey)
     func testSearchRepeatability() throws {
+        try launchApp()
         let maps = try maps()
         for _ in 0..<2 {
             try maps.searchPlace(Self.bridgeQuery, expectedName: Self.bridge)
@@ -103,6 +122,7 @@ final class MapsTests: SystemAppTestCase {
     /// (maps_navigation, journey)
     func testDirectionsFromAppleParkLocation() throws {
         try RunOptions.requireMapsNavigation()
+        try launchApp()
         let maps = try maps(.allow)
         addCleanup { try maps.endNavigation() }
         try maps.recenterAtApplePark()
@@ -118,6 +138,7 @@ final class MapsTests: SystemAppTestCase {
     /// Key controls of Maps home still match. (diagnostic, locators)
     func testLocatorHealth() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         _ = try maps()
         assertLocatorsFound([
             "Search field": app.element(MapsPage.search),
@@ -129,6 +150,7 @@ final class MapsTests: SystemAppTestCase {
     /// Every control on Maps home has an accessibility label. (diagnostic, accessibility)
     func testAccessibilityLabels() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         _ = try maps()
         try assertLabelled()
     }

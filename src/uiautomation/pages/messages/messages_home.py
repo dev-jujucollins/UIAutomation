@@ -28,6 +28,27 @@ class MessagesHomePage(BasePage):
 
     HEALTH_LOCATORS = ("NAVIGATION_BAR", "SEARCH_FIELD", "CONVERSATION_LIST")
 
+    def after_launch(self) -> MessagesHomePage:
+        """Accept the list immediately or return from a restored conversation."""
+        from .conversation import ConversationPage
+
+        conversation = ConversationPage(self.driver)
+
+        def initial_screen(_: object) -> MessagesHomePage | ConversationPage | None:
+            if self.is_element_visible(self.NAVIGATION_BAR, timeout=0):
+                return self
+            if conversation.is_element_visible(conversation.BACK_BUTTON, timeout=0):
+                return conversation
+            return None
+
+        screen = self._get_wait(None).until(
+            initial_screen, "Messages did not open the list or a conversation"
+        )
+        if screen is conversation:
+            return conversation.go_back()
+        self.wait_until_ready()
+        return self
+
     def wait_until_ready(self) -> None:
         """Require the home navigation, search field, and conversation list."""
         self.wait_for_visible(self.NAVIGATION_BAR)

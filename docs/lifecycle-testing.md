@@ -15,7 +15,7 @@ Check existing inventory before creating a simulator; do not create duplicate na
 xcrun simctl list devices available
 xcrun simctl create "UIAutomation Lifecycle" \
   com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro \
-  com.apple.CoreSimulator.SimRuntime.iOS-27-2
+  com.apple.CoreSimulator.SimRuntime.iOS-27-3
 ```
 
 Use the host's normal clock and timezone on the simulator. Appium's simulator time
@@ -28,8 +28,8 @@ uv run pytest --run-integration --run-lifecycle -m lifecycle \
   --device-name "UIAutomation Lifecycle" --timeout=600
 ```
 
-Any disposable simulator works for `--device-name`; the parallel-run worker
-simulators (`UIAutomation Worker 0 – iPhone 18 Pro 27.2`) are a convenient choice.
+Any disposable simulator works for `--device-name`. To reuse an idle parallel
+worker, copy its exact name from `uv run uiautomation devices`.
 `--run-lifecycle` and an explicit simulator name are required. Without the opt-in,
 lifecycle fixtures skip before creating a driver. A name declares the user's selected
 test target; the framework does not erase it or assume that its data is disposable.

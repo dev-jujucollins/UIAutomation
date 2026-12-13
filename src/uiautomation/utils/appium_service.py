@@ -14,9 +14,19 @@ from urllib.request import urlopen
 
 
 def is_local_appium_url(server_url: str) -> bool:
-    """Return whether Appium URL points at current machine."""
-    parsed = urlparse(server_url)
-    return parsed.hostname in {None, "", "localhost", "127.0.0.1"}
+    """Accept only explicit local addresses supported by managed Appium."""
+    try:
+        parsed = urlparse(server_url)
+        return (
+            parsed.scheme in {"http", "https"}
+            and parsed.hostname in {"localhost", "127.0.0.1"}
+            and parsed.port != 0
+            and not parsed.netloc.endswith(":")
+            and parsed.username is None
+        )
+    except ValueError:
+        # Invalid bracketed addresses and ports must never authorize local resets.
+        return False
 
 
 def is_appium_server_running(server_url: str, timeout_seconds: float = 1.0) -> bool:

@@ -21,11 +21,61 @@ def stop_wda():
         yield by_device, by_folder
 
 
-def test_default_driver_targets_iphone_18_pro() -> None:
-    """Direct driver usage should target the preferred installed simulator."""
-    capabilities = IOSDriver(IOSDriverConfig())._build_options().to_capabilities()
+@pytest.mark.parametrize("auto_boot", [True, False])
+def test_default_driver_resolves_latest_simulator_at_start(auto_boot: bool) -> None:
+    devices = [
+        SimulatorDevice("iPhone 18 Pro", "old", "27.2", "Booted", True),
+        SimulatorDevice("iPhone 18 Pro", "new", "27.3", "Shutdown", True),
+    ]
+    with (
+        patch(
+            "uiautomation.utils.simulator_control.list_available_simulators", return_value=devices
+        ) as inventory,
+        patch("uiautomation.drivers.ios_driver.boot_simulator") as boot,
+        patch("uiautomation.drivers.ios_driver.reset_simulator_app_state"),
+        patch("uiautomation.drivers.ios_driver.open_simulator_app"),
+    ):
+        wrapper = IOSDriver(IOSDriverConfig(auto_boot_simulator=auto_boot))
+        inventory.assert_not_called()
+        wrapper._prepare_simulator()
+        capabilities = wrapper._build_options().to_capabilities()
     assert capabilities["appium:deviceName"] == "iPhone 18 Pro"
-    assert capabilities["appium:platformVersion"] == "27.2"
+    assert capabilities["appium:platformVersion"] == "27.3"
+    if auto_boot:
+        boot.assert_called_once_with("new")
+    else:
+        boot.assert_not_called()
+
+
+@pytest.mark.parametrize("auto_boot", [True, False])
+def test_remote_simulator_rejected_before_any_setup(auto_boot: bool) -> None:
+    wrapper = IOSDriver(
+        IOSDriverConfig(appium_server_url="http://ci-host:4723", auto_boot_simulator=auto_boot)
+    )
+    with (
+        patch.object(wrapper, "_prepare_simulator") as prepare,
+        patch.object(wrapper, "_ensure_appium_server") as server,
+        pytest.raises(RuntimeError, match="require local Appium"),
+    ):
+        wrapper.start()
+    prepare.assert_not_called()
+    server.assert_not_called()
+    assert wrapper.config.udid is None
+
+
+def test_remote_physical_device_skips_simulator_lookup() -> None:
+    server = "http://ci-host:4723"
+    wrapper = IOSDriver(IOSDriverConfig(appium_server_url=server, udid="phone"))
+    with (
+        patch("uiautomation.drivers.ios_driver.get_preferred_simulator") as find,
+        patch("uiautomation.drivers.ios_driver.is_appium_server_running", return_value=True),
+        patch("uiautomation.drivers.ios_driver.webdriver.webdriver.WebDriver") as connect,
+    ):
+        wrapper.start()
+        wrapper.quit()
+    find.assert_not_called()
+    assert connect.call_args.kwargs["command_executor"] == server
+    assert connect.call_args.kwargs["options"].to_capabilities()["appium:udid"] == "phone"
 
 
 def test_ios_driver_prepares_simulator_and_local_appium() -> None:
@@ -41,7 +91,7 @@ def test_ios_driver_prepares_simulator_and_local_appium() -> None:
     simulator = SimulatorDevice("iPhone 17 Pro", "sim-udid", "26.4", "Shutdown", True)
 
     with (
-        patch("uiautomation.drivers.ios_driver.find_simulator", return_value=simulator),
+        patch("uiautomation.drivers.ios_driver.get_preferred_simulator", return_value=simulator),
         patch("uiautomation.drivers.ios_driver.boot_simulator") as boot_simulator,
         patch("uiautomation.drivers.ios_driver.shutdown_simulator") as shutdown_simulator,
         patch("uiautomation.drivers.ios_driver.reset_simulator_app_state") as reset_simulator_state,
@@ -71,7 +121,7 @@ def test_headless_simulator_skips_device_hub() -> None:
     driver = IOSDriver(IOSDriverConfig(open_simulator_app=False))
     simulator = SimulatorDevice("iPhone 17 Pro", "sim-udid", "26.4", "Booted", True)
     with (
-        patch("uiautomation.drivers.ios_driver.find_simulator", return_value=simulator),
+        patch("uiautomation.drivers.ios_driver.get_preferred_simulator", return_value=simulator),
         patch("uiautomation.drivers.ios_driver.boot_simulator"),
         patch("uiautomation.drivers.ios_driver.reset_simulator_app_state"),
         patch("uiautomation.drivers.ios_driver.open_simulator_app") as open_window,
@@ -92,7 +142,7 @@ def test_ios_driver_can_skip_simulator_state_reset() -> None:
     simulator = SimulatorDevice("iPhone 17 Pro", "sim-udid", "26.4", "Shutdown", True)
 
     with (
-        patch("uiautomation.drivers.ios_driver.find_simulator", return_value=simulator),
+        patch("uiautomation.drivers.ios_driver.get_preferred_simulator", return_value=simulator),
         patch("uiautomation.drivers.ios_driver.boot_simulator"),
         patch("uiautomation.drivers.ios_driver.reset_simulator_app_state") as reset_simulator_state,
         patch("uiautomation.drivers.ios_driver.open_simulator_app"),
@@ -116,7 +166,7 @@ def test_ios_driver_restarts_booted_simulator_when_requested() -> None:
     simulator = SimulatorDevice("iPhone 17 Pro", "sim-udid", "26.4", "Booted", True)
 
     with (
-        patch("uiautomation.drivers.ios_driver.find_simulator", return_value=simulator),
+        patch("uiautomation.drivers.ios_driver.get_preferred_simulator", return_value=simulator),
         patch("uiautomation.drivers.ios_driver.shutdown_simulator") as shutdown_simulator,
         patch("uiautomation.drivers.ios_driver.boot_simulator") as boot_simulator,
         patch("uiautomation.drivers.ios_driver.reset_simulator_app_state"),
@@ -147,7 +197,7 @@ def test_ios_driver_wraps_session_start_errors_with_appium_log(tmp_path: Path) -
     simulator = SimulatorDevice("iPhone 17 Pro", "sim-udid", "26.4", "Shutdown", True)
 
     with (
-        patch("uiautomation.drivers.ios_driver.find_simulator", return_value=simulator),
+        patch("uiautomation.drivers.ios_driver.get_preferred_simulator", return_value=simulator),
         patch("uiautomation.drivers.ios_driver.boot_simulator"),
         patch("uiautomation.drivers.ios_driver.open_simulator_app"),
         patch("uiautomation.drivers.ios_driver.is_appium_server_running", return_value=True),
@@ -228,7 +278,7 @@ def test_booted_simulator_is_reused_with_app_state_reset() -> None:
     wrapper = IOSDriver(IOSDriverConfig(open_simulator_app=False))
     simulator = SimulatorDevice("iPhone", "sim-id", "26.4", "Booted", True)
     with (
-        patch("uiautomation.drivers.ios_driver.find_simulator", return_value=simulator),
+        patch("uiautomation.drivers.ios_driver.get_preferred_simulator", return_value=simulator),
         patch("uiautomation.drivers.ios_driver.shutdown_simulator") as shutdown,
         patch("uiautomation.drivers.ios_driver.boot_simulator") as boot,
         patch("uiautomation.drivers.ios_driver.reset_simulator_app_state") as reset,
@@ -247,7 +297,7 @@ def test_startup_stops_webdriveragent_left_on_any_simulator(stop_wda) -> None:
     )
     simulator = SimulatorDevice("iPhone", "sim-id", "27.2", "Booted", True)
     with (
-        patch("uiautomation.drivers.ios_driver.find_simulator", return_value=simulator),
+        patch("uiautomation.drivers.ios_driver.get_preferred_simulator", return_value=simulator),
         patch("uiautomation.drivers.ios_driver.boot_simulator"),
         patch("uiautomation.drivers.ios_driver.reset_simulator_app_state"),
     ):

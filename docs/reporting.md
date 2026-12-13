@@ -29,9 +29,15 @@ The manifest records:
 For parallel unit tests, the controller manifest (`worker: null`) includes all
 worker results. Worker manifests are also retained. Parallel simulator runs work the
 same way, with each worker recording its own simulator as its target.
-Manifest writes are best effort: a filesystem error is logged without changing
-the test result. A hard-killed process may leave an incomplete manifest without
-end time or summary; completed phase records remain available.
+Device runs save each phase immediately. Unit-only runs save every 60 phases,
+on any failure and again at session end. A hard stop can lose the last batch.
+A filesystem error is logged without changing the test result.
+
+The `operation_seconds` field breaks down work inside a Python phase. Timed
+operations include driver startup, termination, launch, readiness checks and
+Maps location and permission setup. The first test can include the cost of the
+session shared by subsequent tests. Operation times are already included in
+the phase duration.
 
 ## HTML and JUnit
 
@@ -68,6 +74,33 @@ reports and files over 10 MB, and limits scanning to two seconds. Late-arriving
 reports may be absent; no crash report does not prove the app did not crash.
 Physical-device and legacy `.crash` reports are not collected. Crash reports are
 linked alongside screenshots and contain unsanitized diagnostic data too.
+
+## Offline dashboard
+
+Run from the checkout, then open `reports/dashboard.html` in a browser.
+
+```bash
+uv run uiautomation dashboard
+uv run uiautomation dashboard --runs 50 --output reports/recent.html
+uv run uiautomation dashboard --artifacts-dir /path/to/extracted-runs
+```
+
+Regenerate after new runs. The report reads finished iOS controller manifests,
+deduplicates run IDs and skips worker copies, unit results and malformed records.
+Filter by app, runner or iOS version. Switch the chart between pass rate and
+median duration. Each point represents a run in chronological order.
+
+- Pass rate divides passes by executed tests. Skips and infrastructure errors
+  contribute no passes or failures. The app table groups results by iOS version.
+- Duration uses passing tests. Python includes setup, call and teardown.
+  Swift uses XCTest durations. Compare similar test selections on the same
+  device before drawing conclusions about speed.
+- The stability table counts changes between pass and fail for a test on the
+  same target, runtime, display settings and runner. A fix can also cause a flip.
+- Search failures and expand a row for available evidence. The page contains
+  local test IDs, target names and timings. Screenshots, logs and reports stay
+  in the artifacts directory. Keep the relative paths intact if moving the page.
+  Review both the page and linked files before sharing them.
 
 ## Compare runs
 
@@ -113,10 +146,12 @@ runs combine. It reports:
 | Fixed | Failed on `--from`, passes on `--to` |
 | Still failing | Fails on both |
 | Newly skipped | Ran on `--from`, skipped on `--to` |
+| Failed after being skipped | Skipped on `--from`, failed on `--to` |
+| Passed after being skipped | Skipped on `--from`, passed on `--to` |
 | Only run on … | Tests with results on one runtime only, such as new tests |
 | Screens with UI changes | Elements newly visible (`+`) and no longer visible (`-`) per screen |
 
-It exits 1 when any test regressed, so a script can act on it. `--device` limits
+Only a pass changing to a failure triggers regression exit code 1. `--device` limits
 both sides to one simulator name; without it, runs on every device count.
 
 ### UI snapshots
@@ -268,6 +303,11 @@ Every `uiautomation swift` run saves, under `artifacts/local-<id>/`:
 | `<run-id>/run.json` | The run in the pytest manifest shape, marked `"runner": "xcuitest"` |
 | `report.html` | One self-contained page: verdict, failures with message and screenshot, results by app, skipped tests with reasons |
 | `email.txt`, `email.html` | The summary's text and HTML bodies (email and preview runs) |
+
+If startup fails or XCTest produces no readable results, the manifest records
+`infrastructure_error` with empty results. The dashboard shows these runs
+separately. Runtime comparison ignores unfinished runs and infrastructure errors.
+The Swift command preserves the original process status even if reporting fails.
 
 Because the manifest has the pytest shape, `uiautomation history` lists Swift tests
 (as `swift::<Class>/<test>`) beside the Python ones. `uiautomation rerun` drives pytest

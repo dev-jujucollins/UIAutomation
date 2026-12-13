@@ -9,6 +9,7 @@ final class ContactsTests: SystemAppTestCase {
     /// (lifecycle, regression)
     func testContactCreateReopenEditDelete() throws {
         try RunOptions.requireLifecycle()
+        try launchApp()
         let contacts = ContactsPage(app: app)
         let token = randomToken(12)
         let original = ("UIAutomation", "\(token) Élise O'Connor")
@@ -53,6 +54,7 @@ final class ContactsTests: SystemAppTestCase {
     /// Key controls of the contact list still match. (diagnostic, locators)
     func testLocatorHealth() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         let contacts = ContactsPage(app: app)
         try contacts.relaunch()
         assertLocatorsFound([
@@ -65,6 +67,7 @@ final class ContactsTests: SystemAppTestCase {
     /// (diagnostic, accessibility)
     func testAccessibilityLabels() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         try ContactsPage(app: app).relaunch()
         try assertLabelled()
     }

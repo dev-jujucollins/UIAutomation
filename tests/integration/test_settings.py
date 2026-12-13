@@ -6,6 +6,8 @@ covering navigation, toggles, and settings verification.
 """
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import pytest
 
@@ -213,50 +215,64 @@ class TestGeneralSettings:
         assert general_page.is_element_present(update_title, timeout=5)
 
 
+def _restore_radios(
+    settings: SettingsHomePage, wifi: WifiSettingsPage, *, airplane: bool, wifi_enabled: bool
+) -> None:
+    """Recover from either screen, then restore the Wi-Fi preference for this mode."""
+    if not settings.is_home_visually_ready() and wifi.is_on_wifi_page():
+        wifi.go_back_to_settings()
+    settings.assert_home_visually_ready()
+    settings.set_airplane_mode(airplane)
+    page = settings.go_to_wifi()
+    if wifi_enabled:
+        page.enable_wifi()
+    else:
+        page.disable_wifi()
+    page.go_back_to_settings()
+    assert settings.is_airplane_mode_on() == airplane, "Airplane Mode was not restored"
+
+
+@contextmanager
+def _preserve_radios(settings: SettingsHomePage) -> Iterator[bool]:
+    """Capture both switches before making any changes, then restore on every exit."""
+    airplane = settings.is_airplane_mode_on()
+    wifi = settings.go_to_wifi()
+    enabled = wifi.is_wifi_enabled()
+    wifi.go_back_to_settings()
+    try:
+        yield airplane
+    finally:
+        _restore_radios(settings, wifi, airplane=airplane, wifi_enabled=enabled)
+
+
 @pytest.mark.settings
 class TestAirplaneMode:
     """Tests for Airplane Mode functionality."""
 
     @pytest.mark.real_device(reason="Airplane Mode is hardware-specific")
-    def test_airplane_mode_toggle(self, settings_app: SettingsHomePage):
-        """Test toggling Airplane Mode on and off."""
-        initial_state = settings_app.is_airplane_mode_on()
-        try:
+    def test_airplane_mode_toggle(self, settings_app: SettingsHomePage) -> None:
+        """Toggle Airplane Mode and restore both radios."""
+        with _preserve_radios(settings_app) as initial_airplane:
             settings_app.toggle_airplane_mode()
-            assert settings_app.is_airplane_mode_on() != initial_state
-        finally:
-            if settings_app.is_airplane_mode_on() != initial_state:
-                settings_app.toggle_airplane_mode()
-
-        assert settings_app.is_airplane_mode_on() == initial_state
+            assert settings_app.is_airplane_mode_on() != initial_airplane
 
     @pytest.mark.real_device(reason="Airplane Mode and Wi-Fi interaction is hardware-specific")
-    def test_airplane_mode_disables_wifi(self, settings_app: SettingsHomePage):
-        """Test that enabling Airplane Mode affects Wi-Fi."""
-        wifi_page = settings_app.go_to_wifi()
-        initial_wifi_state = wifi_page.is_wifi_enabled()
-        wifi_page.go_back_to_settings()
-        initial_airplane_state = settings_app.is_airplane_mode_on()
-
-        try:
-            if initial_airplane_state:
-                settings_app.toggle_airplane_mode()
-
-            wifi_page = settings_app.go_to_wifi()
-            wifi_page.enable_wifi()
-            wifi_page.go_back_to_settings()
-
-            settings_app.toggle_airplane_mode()
-            assert settings_app.is_airplane_mode_on()
-        finally:
-            if settings_app.is_airplane_mode_on() != initial_airplane_state:
-                settings_app.toggle_airplane_mode()
-
-            wifi_page = settings_app.go_to_wifi()
-            if initial_wifi_state:
-                wifi_page.enable_wifi()
-            else:
-                wifi_page.disable_wifi()
+    def test_wifi_toggle_in_airplane_mode(self, settings_app: SettingsHomePage) -> None:
+        """Wi-Fi can change independently while Airplane Mode stays on."""
+        with _preserve_radios(settings_app) as initial_airplane:
+            settings_app.set_airplane_mode(True)
+            assert settings_app.is_airplane_mode_on(), "Failed to enable Airplane Mode"
+            wifi = settings_app.go_to_wifi()
+            airplane_wifi = wifi.is_wifi_enabled()
+            try:
+                wifi.toggle_wifi()
+                assert wifi.is_wifi_enabled() != airplane_wifi, "Wi-Fi did not change"
+                wifi.go_back_to_settings()
+                assert settings_app.is_airplane_mode_on(), "Wi-Fi disabled Airplane Mode"
+            finally:
+                # Preserve iOS's separate Wi-Fi preference for Airplane Mode.
+                if not initial_airplane:
+                    _restore_radios(settings_app, wifi, airplane=True, wifi_enabled=airplane_wifi)
 
 
 @pytest.mark.settings

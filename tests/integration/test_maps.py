@@ -5,15 +5,15 @@ import pytest
 from uiautomation.pages.maps import MapsPage
 
 pytestmark = pytest.mark.maps
-ORIGIN = (37.8029, -122.4484)
-DESTINATION = (37.8199, -122.4783)
+ORIGIN = "Palace of Fine Arts"
+DESTINATION = "Golden Gate Bridge"
+CITY = "San Francisco"
 
 
 @pytest.mark.smoke
 @pytest.mark.parametrize("maps_home", ["deny", "allow"], indirect=True)
 def test_launch_and_search_with_location_permission(maps_home: MapsPage) -> None:
     """Both location decisions permit manual place search and dismissal."""
-    maps_home.wait_until_ready()
     maps_home.search_place("Golden Gate Bridge San Francisco", "Golden Gate Bridge")
     maps_home.close_to_home()
 
@@ -30,27 +30,35 @@ def test_edit_clear_and_cancel_search(maps_home: MapsPage, query: str) -> None:
     maps_home.close_to_home()
 
 
+def _plan_drive(maps: MapsPage) -> str:
+    """Plan a real route through the place card with location access denied."""
+    maps.search_place(f"{DESTINATION} {CITY}", DESTINATION)
+    maps.open_directions()
+    maps.choose_waypoint("Choose an origin", ORIGIN, CITY)
+    driving = maps.select_mode("drive")
+    maps.require_waypoints(ORIGIN, DESTINATION)
+    return driving
+
+
 @pytest.mark.journey
 def test_place_directions_round_trip(maps_home: MapsPage) -> None:
-    """Place identity and Directions entry remain usable with location denied."""
-    maps_home.search_place("Golden Gate Bridge San Francisco", "Golden Gate Bridge")
-    maps_home.open_directions()
-    assert maps_home.waypoints() == ["Choose an origin", "Golden Gate Bridge"]
+    """Drive from the Palace of Fine Arts to the bridge and back to the Palace."""
+    outbound = _plan_drive(maps_home)
+    maps_home.choose_waypoint("Add Stop", ORIGIN, CITY)
+    round_trip = maps_home.select_mode("drive", previous=outbound)
+    maps_home.require_waypoints(ORIGIN, DESTINATION, ORIGIN)
+    assert "1 stop" in round_trip.split(", "), round_trip
     maps_home.close_to_home()
 
 
 @pytest.mark.journey
 def test_route_preview_and_travel_modes(maps_home: MapsPage) -> None:
-    """Fixed endpoints produce driving and walking previews with valid route metrics."""
-    maps_home.preview_route(ORIGIN, DESTINATION)
-    endpoints = maps_home.waypoints()
-    assert len(endpoints) == 2, endpoints
-    assert endpoints[0] == "Palace of Fine Arts", endpoints
-    assert endpoints[1].startswith("Golden Gate Bridge"), endpoints
-    driving = maps_home.select_mode("drive")
-    walking = maps_home.select_mode("walk")
-    assert walking != driving, "Walking still exposes the driving summary"
-    maps_home.select_mode("drive")
+    """Drive, walk, and drive again with fresh metrics for the same two places."""
+    driving = _plan_drive(maps_home)
+    walking = maps_home.select_mode("walk", previous=driving)
+    maps_home.require_waypoints(ORIGIN, DESTINATION)
+    maps_home.select_mode("drive", previous=walking)
+    maps_home.require_waypoints(ORIGIN, DESTINATION)
     maps_home.close_to_home()
 
 

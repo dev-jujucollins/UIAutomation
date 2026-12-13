@@ -1,7 +1,10 @@
 """The CI summary reads pytest's JUnit files into a table and failure annotations."""
 
 import importlib.util
+import json
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "ci_report.py"
 spec = importlib.util.spec_from_file_location("ci_report", SCRIPT)
@@ -67,3 +70,65 @@ def test_summary_table_and_failures(tmp_path, capsys) -> None:
 def test_missing_result_files_are_passed_over(tmp_path, capsys) -> None:
     assert ci_report.main([str(tmp_path / "simulator.xml")]) == 0
     assert "No test results" in capsys.readouterr().out
+
+
+def _smoke_run(tmp_path: Path) -> tuple[list[str], Path]:
+    """Build a synthetic Swift manifest for the checked-in smoke plan."""
+    plan = SCRIPT.parents[1] / "swift" / "TestPlans" / "Smoke.xctestplan"
+    selected = json.loads(plan.read_text())["testTargets"][0]["selectedTests"]
+    manifest = {
+        "runner": "xcuitest",
+        "exit_status": 0,
+        "finished_at": "2026-12-08T00:00:00Z",
+        "options": {"plan": "Smoke"},
+        "results": [
+            {
+                "nodeid": f"swift::{test.removesuffix('()')}",
+                "outcome": "passed",
+                "duration_seconds": 1,
+            }
+            for test in selected
+        ],
+    }
+    path = tmp_path / "swift" / "local-id" / "run" / "run.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(manifest))
+    report = tmp_path / "simulator.xml"
+    report.write_text('<testsuite><testcase name="test_smoke" file="test_app.py"/></testsuite>')
+    return ["--swift-smoke", str(tmp_path / "swift"), str(report)], path
+
+
+def test_combined_smoke_summary_requires_both_suites(tmp_path, capsys):
+    args, path = _smoke_run(tmp_path)
+    assert ci_report.main(args) == 0
+    output = capsys.readouterr().out
+    assert "| Swift smoke | 10 | 0 | 0 |" in output
+    assert "| Simulator smoke | 1 | 0 | 0 |" in output
+    assert ci_report.main([*args[:-1], str(tmp_path / "missing.xml")]) == 1
+    assert "Missing Appium smoke results" in capsys.readouterr().out
+    assert path.is_file()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["missing", "incomplete", "duplicate", "failed", "skipped", "unknown", "infra", "bad-exit"],
+)
+def test_smoke_summary_rejects_missing_or_unsuccessful_swift_checks(tmp_path, capsys, failure):
+    args, path = _smoke_run(tmp_path)
+    run = json.loads(path.read_text())
+    if failure == "missing":
+        args[1] = str(tmp_path / "missing")
+    elif failure == "incomplete":
+        run["results"].pop()
+    elif failure == "duplicate":
+        run["results"][1] = run["results"][0]
+    elif failure == "infra":
+        run["infrastructure_error"] = "result_bundle"
+    elif failure == "bad-exit":
+        run["exit_status"] = 65
+    else:
+        run["results"][0]["outcome"] = failure
+    path.write_text(json.dumps(run))
+    assert ci_report.main(args) == 1
+    output = capsys.readouterr().out
+    assert "checks failed" in output if failure == "failed" else "Incomplete smoke checks" in output

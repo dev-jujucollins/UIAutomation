@@ -214,22 +214,31 @@ struct MapsPage {
         try readyControl(Self.route)
     }
 
-    /// Open a driving preview with explicit coordinates via the Maps URL handler.
-    func previewRoute(from origin: CLLocationCoordinate2D, to destination: CLLocationCoordinate2D)
-        throws
-    {
-        precondition(
-            CLLocationCoordinate2DIsValid(origin) && CLLocationCoordinate2DIsValid(destination),
-            "Route coordinates out of range")
-        var components = URLComponents(string: "http://maps.apple.com/")!
-        components.queryItems = [
-            URLQueryItem(name: "saddr", value: "\(origin.latitude),\(origin.longitude)"),
-            URLQueryItem(name: "daddr", value: "\(destination.latitude),\(destination.longitude)"),
-            URLQueryItem(name: "dirflg", value: "d"),
-        ]
-        app.open(components.url!)
+    enum WaypointRow: String {
+        case origin = "Choose an origin"
+        case addStop = "Add Stop"
+    }
+
+    /// Open only the requested planner row. The first visible button can be the destination.
+    func chooseWaypoint(_ row: WaypointRow, place: String, city: String) throws {
+        let target = app.staticTexts.matching(
+            NSPredicate(format: "identifier == %@ AND label == %@", "WaypointNameText", row.rawValue)
+        )
+        try readyControl(row.rawValue) {
+            target.allElementsBoundByIndex.first(where: \.isVisible)
+        }.tap()
+        try readyControl("WaypointSearchField").replaceText(with: "\(place) \(city)")
+        let results = app.tables["RouteSearchResultsTableView"].buttons.matching(
+            identifier: "MultiTextView")
+        try readyControl("\(place) in \(city) for \(row.rawValue)") {
+            results.allElementsBoundByIndex.first { result in
+                guard result.isVisible else { return false }
+                let parts = result.label.components(separatedBy: ", ")
+                return parts.first == place && parts.dropFirst().contains(city)
+                    && !parts.contains("Search Nearby")
+            }
+        }.tap()
         try readyControl(Self.route)
-        _ = try routeSummary()
     }
 
     /// Ordered endpoint labels, excluding the Add Stop affordance.
@@ -239,35 +248,51 @@ struct MapsPage {
             .filter(\.isVisible).map(\.label).filter { $0 != "Add Stop" }
     }
 
-    /// Require positive duration and distance without fixing live ETA values.
-    static func validSummary(_ label: String) -> Bool {
-        func firstNumber(_ pattern: String) -> Double? {
+    func requireWaypoints(_ expected: [String]) throws {
+        try waitUntil("Expected Maps stops \(expected), found \(waypoints())") {
+            waypoints() == expected
+        }
+    }
+
+    /// Ignore the arrival clock and badges when comparing two route previews.
+    private static func metrics(_ label: String) -> [String]? {
+        func positiveMetric(_ pattern: String) -> String? {
             guard let regex = try? NSRegularExpression(pattern: pattern),
                   let match = regex.firstMatch(
                     in: label, range: NSRange(label.startIndex..., in: label)),
-                  let range = Range(match.range(at: 1), in: label)
+                  let range = Range(match.range(at: 1), in: label),
+                  let full = Range(match.range, in: label),
+                  let value = Double(label[range].replacingOccurrences(of: ",", with: "")),
+                  value > 0
             else { return nil }
-            return Double(label[range].replacingOccurrences(of: ",", with: ""))
+            return String(label[full])
         }
-        let duration = firstNumber(#"(\d+(?:\.\d+)?)\s*(?:min|hr|hour|day)\b"#) ?? 0
-        let distance = firstNumber(#"(\d+(?:[.,]\d+)?)\s*(?:mi|km|ft|m)\b"#) ?? 0
-        return duration > 0 && distance > 0
+        guard let duration = positiveMetric(#"(\d+(?:\.\d+)?)\s*(?:min|hr|hour|day)\b"#),
+              let distance = positiveMetric(#"(\d+(?:[.,]\d+)?)\s*(?:mi|km|ft|m)\b"#)
+        else { return nil }
+        return [duration, distance]
     }
 
-    /// Wait for visible route duration and distance; errors cannot pass as routes.
-    func routeSummary() throws -> String {
+    static func validSummary(_ label: String) -> Bool {
+        metrics(label) != nil
+    }
+
+    /// Require positive duration and distance, ignoring a previous mode's stale preview.
+    func routeSummary(previous: String? = nil) throws -> String {
+        let oldMetrics = previous.flatMap(Self.metrics)
         let cells = app.otherElements.matching(identifier: "RoutePlanningCell")
         let named = NSPredicate(format: "identifier BEGINSWITH %@", "TitleLabel-SubtitleLabel")
         var summary = ""
         try waitUntil(timeout: Self.networkTimeout, "Maps never showed a valid route summary") {
-            _ = try dismissKnownOnboarding()
+            if try dismissKnownOnboarding() { return false }
             // Current iOS exposes the summary as text; older releases as a container.
             let candidates =
                 cells.children(matching: .staticText).matching(named).allElementsBoundByIndex
                 + cells.children(matching: .other).matching(named).allElementsBoundByIndex
             for candidate in candidates where candidate.isVisible {
-                if Self.validSummary(candidate.label) {
-                    summary = candidate.label
+                let label = candidate.label
+                if let metrics = Self.metrics(label), metrics != oldMetrics {
+                    summary = label
                     return true
                 }
             }
@@ -305,27 +330,28 @@ struct MapsPage {
 
     /// Switch route mode and require its selected state and valid route data.
     @discardableResult
-    func selectMode(_ mode: Mode) throws -> String {
-        try readyControl(mode.rawValue).tap()
-        let button = app.element(mode.rawValue)
+    func selectMode(_ mode: Mode, previous: String? = nil) throws -> String {
+        let button = try readyControl(mode.rawValue)
+        if !button.isOn { button.tap() }
         try waitUntil("Maps never selected \(mode)") { button.isOn }
-        return try routeSummary()
+        return try routeSummary(previous: previous)
     }
 
     /// Dismiss owned route/place/search sheets with a bounded cleanup loop.
     func closeToHome() throws {
-        for _ in 0..<6 {
-            if try dismissKnownOnboarding() { continue }
+        var closed = 0
+        try waitUntil(timeout: Self.networkTimeout, "Maps cleanup did not reach home") {
+            // Late onboarding sheets have their own bounded recovery sequence.
+            if try dismissKnownOnboarding() { return false }
             if let close = cardClose ?? app.visible("Close") {
+                guard closed < 6 else {
+                    throw PageError("Maps cleanup exceeded six sheet dismissals")
+                }
+                closed += 1
                 close.tap()
-                continue
+                return false
             }
-            if app.visible(Self.home) != nil, app.visible(Self.search) != nil {
-                try waitUntilReady()
-                return
-            }
-            throw PageError("Maps cleanup found no known sheet or home controls")
+            return app.visible(Self.home) != nil && app.visible(Self.search) != nil
         }
-        throw PageError("Maps cleanup exceeded six sheet dismissals")
     }
 }

@@ -34,13 +34,14 @@ struct SafariPage {
     }
 
     /// Answer one first-launch notice; true when something was tapped.
-    private func dismissKnownNotice() throws -> Bool {
+    private func dismissKnownNotice(answered: inout Set<Int>) throws -> Bool {
         if try SystemPrompts.answer(in: app, context: "Safari") { return true }
-        for notice in notices where notice.text.isVisible {
+        for (index, notice) in notices.enumerated() where !answered.contains(index) && notice.text.isVisible {
             guard notice.dismiss.isVisible else {
                 throw PageError("Known Safari notice has no dismiss control: \(notice.text)")
             }
             notice.dismiss.tap()
+            answered.insert(index)
             return true
         }
         return false
@@ -48,9 +49,20 @@ struct SafariPage {
 
     /// Get past first-launch notices to a usable address bar.
     func waitUntilReady() throws {
+        // The inline topics card can stay in the accessibility tree after dismissal.
+        // Tapping it again can reopen the address editor over the toolbar.
+        var answered = Set<Int>()
         try waitUntil(timeout: Self.launchTimeout, "Safari address bar not ready") {
-            if try dismissKnownNotice() { return false }
-            return addressBar.isVisible || addressField.isVisible
+            if try dismissKnownNotice(answered: &answered) { return false }
+            if addressBar.isVisible { return true }
+            guard addressField.isVisible else { return false }
+            // First launch can leave the empty address editor covering the tab controls.
+            let cancel = app.buttons["CancelBarItemButton"].firstMatch
+            if cancel.isVisible {
+                cancel.tap()
+                return false
+            }
+            return tabsButton.isVisible
         }
     }
 

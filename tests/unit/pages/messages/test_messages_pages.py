@@ -6,8 +6,8 @@ import pytest
 from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.support.wait import WebDriverWait
 
-from uiautomation import pytest_plugin
 from uiautomation.pages.messages import ComposeMessagePage, ConversationPage, MessagesHomePage
+from uiautomation.plugins.fixtures import messages as pytest_plugin
 
 
 @pytest.mark.parametrize(
@@ -144,6 +144,41 @@ def test_draft_finalizer_is_registered_before_open_failure() -> None:
     cleanup = request.addfinalizer.call_args.args[0]
     assert isinstance(cleanup.__self__, ComposeMessagePage)
     assert cleanup.__self__.driver is home.driver
+
+
+def test_messages_home_does_not_wait_for_an_absent_back_button() -> None:
+    home = MessagesHomePage(MagicMock())
+    home.is_element_visible = MagicMock(return_value=True)
+    home.wait_until_ready = MagicMock()
+    with patch.object(ConversationPage, "is_element_visible") as back:
+        assert home.after_launch() is home
+    home.is_element_visible.assert_called_once_with(home.NAVIGATION_BAR, timeout=0)
+    back.assert_not_called()
+    home.wait_until_ready.assert_called_once_with()
+
+
+def test_messages_waits_for_a_late_conversation_and_returns_once() -> None:
+    home = MessagesHomePage(MagicMock())
+    home._wait = WebDriverWait(home.driver, 1, poll_frequency=0.001)
+    home.is_element_visible = MagicMock(return_value=False)
+    with (
+        patch.object(ConversationPage, "is_element_visible", side_effect=[False, True]) as back,
+        patch.object(ConversationPage, "go_back") as go_back,
+    ):
+        assert home.after_launch() is go_back.return_value
+    assert back.call_args_list == [call(ConversationPage.BACK_BUTTON, timeout=0)] * 2
+    go_back.assert_called_once_with()
+
+
+def test_messages_unknown_screen_never_counts_as_home() -> None:
+    home = MessagesHomePage(MagicMock())
+    home._wait = WebDriverWait(home.driver, 0)
+    with (
+        patch.object(MessagesHomePage, "is_element_visible", return_value=False),
+        patch.object(ConversationPage, "is_element_visible", return_value=False),
+        pytest.raises(TimeoutException, match="did not open"),
+    ):
+        home.after_launch()
 
 
 def test_messages_termination_registered_before_launch_failure() -> None:

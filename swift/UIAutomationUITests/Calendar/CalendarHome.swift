@@ -78,17 +78,17 @@ struct CalendarHome {
     }
 
     /// Dismiss known first-launch prompts until Calendar home is visible.
-    /// Returns false if home never appears; throws on an unrecognized alert.
+    /// Returns whether a prompt appeared. Missing home and unknown alerts are failures.
     func dismissAllOnboarding(timeout: TimeInterval = 10) throws -> Bool {
-        do {
-            try waitUntil(timeout: timeout, "") {
-                if try dismissKnownPrompt() { return false }
-                return toolbar.isVisible || dayViewNavBar.isVisible
+        var dismissed = false
+        try waitUntil(timeout: timeout, "Failed to reach Calendar home") {
+            if try dismissKnownPrompt() {
+                dismissed = true
+                return false
             }
-            return true
-        } catch let error as PageError where error.description.isEmpty {
-            return false
+            return toolbar.isVisible || dayViewNavBar.isVisible
         }
+        return dismissed
     }
 
     var isOnCalendarHome: Bool {

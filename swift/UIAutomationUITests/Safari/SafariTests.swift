@@ -7,8 +7,7 @@ final class SafariTests: SystemAppTestCase {
 
     private var safari: SafariPage!
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func didLaunch() throws {
         safari = SafariPage(app: app)
         try safari.waitUntilReady()
     }
@@ -26,11 +25,13 @@ final class SafariTests: SystemAppTestCase {
 
     /// Safari reaches a usable address bar past its first-launch notices. (smoke)
     func testSafariIsReady() throws {
+        try launchApp()
         XCTAssertTrue(safari.tabsButton.waitForVisible())
     }
 
     /// A local page loads, a link navigates, and Back returns. (journey)
     func testLoadFollowLinkAndGoBack() throws {
+        try launchApp()
         try safari.open(fixtureSite(), loaded: homeHeading)
         XCTAssertEqual(safari.host, "127.0.0.1")
         try safari.tap(.link, "Go to second page")
@@ -40,6 +41,7 @@ final class SafariTests: SystemAppTestCase {
 
     /// Typed text, including accents, reaches page script through a web input. (journey)
     func testFormInputReachesThePage() throws {
+        try launchApp()
         try safari.open(fixtureSite(), loaded: homeHeading)
         try safari.fill("Fixture input", with: "héllo 42")
         try safari.tap(.button, "Echo")
@@ -50,6 +52,7 @@ final class SafariTests: SystemAppTestCase {
     /// Uses only structure that outlives marketing copy (landmarks, menu, section links);
     /// when apple.com's structure changes, update the labels here. (network, journey)
     func testAppleComMenuToIPhoneAndBack() throws {
+        try launchApp()
         let globalNav = safari.web(.other, "Global, navigation")
         let iPhoneNav = safari.web(.other, "iPhone family, navigation")
 
@@ -70,12 +73,14 @@ final class SafariTests: SystemAppTestCase {
     /// Key controls of Safari still match. (diagnostic, locators)
     func testLocatorHealth() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         assertLocatorsFound(["Tabs button": safari.tabsButton])
     }
 
     /// Every control has an accessibility label. (diagnostic, accessibility)
     func testAccessibilityLabels() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         // Safari reopens its last tab; load a known page so only Safari's chrome is judged.
         try safari.open(fixtureSite(), loaded: homeHeading)
         try assertLabelled()
@@ -85,6 +90,7 @@ final class SafariTests: SystemAppTestCase {
     /// (diagnostic, accessibility)
     func testDetectorReportsAnUnlabeledWebButton() throws {
         try RunOptions.requireDiagnostics()
+        try launchApp()
         let site = try fixtureSite()
         // Leave a labelled page as Safari's last tab, so later Safari checks don't inherit this one.
         addCleanup { try self.safari.open(site, loaded: self.homeHeading) }

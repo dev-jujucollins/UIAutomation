@@ -312,6 +312,8 @@ class SettingsHomePage(BasePage):
         # The parent switch element has the value
         element = self.find_element(self.AIRPLANE_MODE, timeout=5)
         value = element.get_attribute("value")
+        if value not in ("0", "1"):
+            raise ValueError(f"Invalid Airplane Mode switch value: {value!r}")
         return value == "1"
 
     # -------------------------------------------------------------------------

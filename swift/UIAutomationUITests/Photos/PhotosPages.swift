@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// The Photos Library tab's grid; each photo is an image labelled "Photo, <date>, <time>".
@@ -64,6 +65,17 @@ struct PhotosLibrary {
             .allElementsBoundByIndex.map(\.label)
     }
 
+    /// Require an unchanged baseline and one uniquely addressable addition.
+    func newPhotoLabel(since before: [String]) -> String? {
+        let after = photoLabels()
+        let added = after.filter { !before.contains($0) }
+        guard added.count == 1, let label = added.first,
+              !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              after.sorted() == (before + [label]).sorted()
+        else { return nil }
+        return label
+    }
+
     /// Open a photo by its exact grid label.
     func openPhoto(_ label: String) throws -> PhotoViewer {
         let photo = app.firstElement(
@@ -99,6 +111,47 @@ struct PhotoViewer {
     func showsText(_ label: String) -> Bool {
         app.staticTexts.matching(NSPredicate(format: "label == %@", label)).firstMatch
             .waitForVisible(timeout: 5)
+    }
+
+    /// Wait for the imported photo to render before changing the displayed image.
+    func verifyStripes(_ colors: [UInt8]) throws {
+        try waitUntil(timeout: 3, "Cannot verify the striped photo. Refusing to modify it.") {
+            guard let image = XCUIScreen.main.screenshot().image.cgImage else { return false }
+            return Self.matchesStripes(image, colors: colors)
+        }
+    }
+
+    /// Sample each stripe on the center line of the aspect-fit image in sRGB.
+    static func matchesStripes(_ image: CGImage, colors: [UInt8]) -> Bool {
+        let width = image.width
+        let size = min(width, image.height)
+        let region = CGRect(x: 0, y: CGFloat(image.height / 2), width: CGFloat(width), height: 1)
+        guard colors.count == 24, size >= 64,
+              let row = image.cropping(to: region),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil, width: width, height: 1, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
+                    CGBitmapInfo.byteOrder32Big.rawValue)
+        else { return false }
+        context.draw(row, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: 1))
+        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+
+        // The bitmap context owns the memory behind bytes.
+        defer { withExtendedLifetime(context) {} }
+
+        // Account for insets and small color shifts during rendering.
+        for percent in stride(from: 100, through: 76, by: -2) {
+            let span = Double(size) * Double(percent) / 100
+            let matches = (0..<8).allSatisfy { stripe in
+                let x = Int(Double(width) / 2 + (Double(stripe) - 3.5) * span / 8)
+                return (0..<3).allSatisfy { channel in
+                    abs(Int(bytes[x * 4 + channel]) - Int(colors[stripe * 3 + channel])) <= 20
+                }
+            }
+            if matches { return true }
+        }
+        return false
     }
 
     var isFavorite: Bool { favorite.isOn }

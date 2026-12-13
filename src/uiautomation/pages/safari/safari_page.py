@@ -27,6 +27,7 @@ class SafariPage(BasePage):
     # Address bar while showing a page, and while editing.
     ADDRESS_BAR = (BasePage.By.ACCESSIBILITY_ID, "TabBarItemTitle")
     ADDRESS_FIELD = (BasePage.By.ACCESSIBILITY_ID, "URL")
+    CANCEL_EDITING = (BasePage.By.ACCESSIBILITY_ID, "CancelBarItemButton")
     BACK_BUTTON = (BasePage.By.ACCESSIBILITY_ID, "BackButton")
     FORWARD_BUTTON = (BasePage.By.ACCESSIBILITY_ID, "ForwardButton")
     TABS_BUTTON = (BasePage.By.ACCESSIBILITY_ID, "TabOverviewButton")
@@ -58,7 +59,7 @@ class SafariPage(BasePage):
                 continue
         return None
 
-    def _dismiss_known_notice(self) -> bool:
+    def _dismiss_known_notice(self, answered: set[tuple[str, str]]) -> bool:
         """Answer one first-launch notice; True when something was tapped."""
         if answer_system_prompt(self.driver, "Safari"):
             return True
@@ -66,22 +67,34 @@ class SafariPage(BasePage):
             (self.ICLOUD_TOPICS_TEXT, self.ICLOUD_TOPICS_DECLINE),
             (self.SUGGESTIONS_NOTICE, self.SUGGESTIONS_CONTINUE),
         ):
-            if self._visible(text):
+            if text not in answered and self._visible(text):
                 control = self._visible(button)
                 if control is None:
                     raise AssertionError(f"Known Safari notice has no dismiss control: {text[1]}")
                 control.click()
+                answered.add(text)
                 return True
         return False
 
     def wait_until_ready(self) -> None:
         """Get past first-launch notices to a usable address bar."""
 
+        # A dismissed topics card can remain in the tree. A second tap reopens editing.
+        answered: set[tuple[str, str]] = set()
+
         def ready(_: WebDriver) -> bool:
             try:
-                if self._dismiss_known_notice():
+                if self._dismiss_known_notice(answered):
                     return False
-                return bool(self._visible(self.ADDRESS_BAR) or self._visible(self.ADDRESS_FIELD))
+                if self._visible(self.ADDRESS_BAR):
+                    return True
+                if not self._visible(self.ADDRESS_FIELD):
+                    return False
+                # First launch can leave the address editor covering the tab controls.
+                if cancel := self._visible(self.CANCEL_EDITING):
+                    cancel.click()
+                    return False
+                return bool(self._visible(self.TABS_BUTTON))
             except StaleElementReferenceException:
                 return False
 

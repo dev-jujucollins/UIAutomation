@@ -24,7 +24,7 @@ uv run pytest --run-integration -m reminders
 
 # Owned-data lifecycle: create, relaunch, complete, find in Completed, delete
 uv run pytest --run-integration --run-lifecycle -m "reminders and lifecycle" \
-  --device-name "UIAutomation Worker 0 – iPhone 18 Pro 27.2" --timeout=300
+  --device-name "UIAutomation Lifecycle" --timeout=300
 ```
 
 The lifecycle test generates `UIAutomation <hex>`, checks that the title is unused, and

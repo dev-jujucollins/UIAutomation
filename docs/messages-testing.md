@@ -48,8 +48,10 @@ build may take longer than later runs.
 
 ## State ownership and assertions
 
-- `messages_home` terminates/relaunches Messages, then returns from a restored
-  conversation to the list. It does not clear existing conversation drafts.
+- After a fresh launch, both runners wait for either the Messages list or a
+  restored conversation. The list can proceed immediately. A restored conversation
+  gets one Back tap. Both paths require the navigation bar, search field and
+  conversation list. Existing conversation drafts stay untouched.
 - `message_draft` registers its finalizer before opening the native composer.
   It owns that new compose sheet, including a reopened sheet in the discard test.
 - Tests type the synthetic recipient `2025550123` without sending. Recipient

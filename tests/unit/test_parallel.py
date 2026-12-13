@@ -1,14 +1,17 @@
 """Parallel simulator workers own a simulator and ports, derived from their slot."""
 
+from contextlib import ExitStack
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from uiautomation import pytest_plugin
 from uiautomation.drivers.ios_driver import IOSDriver, IOSDriverConfig
+from uiautomation.plugins import driver as driver_plugin
+from uiautomation.plugins import simulator as simulator_plugin
 from uiautomation.utils import simulator_control as simulators
-from uiautomation.utils.parallel import Slot, worker_slot
+from uiautomation.utils.parallel import Slot, reserve_simulators, worker_slot
 from uiautomation.utils.simulator_control import SimulatorDevice, ensure_worker_simulator
 
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
@@ -95,7 +98,7 @@ def test_driver_config_gives_each_worker_its_own_device_and_ports(tmp_path, work
     }
     config = MagicMock()
     config.getoption.side_effect = lambda name, default=None: options.get(name, False)
-    config.stash = {pytest_plugin.RUN_DIRECTORY: tmp_path}
+    config.stash = {driver_plugin.RUN_DIRECTORY: tmp_path}
     if workerinput is None:
         del config.workerinput
     else:
@@ -104,10 +107,10 @@ def test_driver_config_gives_each_worker_its_own_device_and_ports(tmp_path, work
         "UIAutomation Worker 2 – iPhone 18 Pro 27.2", "w2", "27.2", "Shutdown", True, RUNTIME
     )
     with (
-        patch.object(pytest_plugin, "get_preferred_simulator", return_value=BASE),
-        patch.object(pytest_plugin, "ensure_worker_simulator", return_value=worker) as ensure,
+        patch.object(driver_plugin, "get_preferred_simulator", return_value=BASE),
+        patch.object(driver_plugin, "ensure_worker_simulator", return_value=worker) as ensure,
     ):
-        result = pytest_plugin.driver_config.__wrapped__(SimpleNamespace(config=config))
+        result = driver_plugin.driver_config.__wrapped__(SimpleNamespace(config=config))
     if workerinput is None:
         ensure.assert_not_called()
         assert (result.device_name, result.appium_server_url) == (
@@ -146,11 +149,45 @@ def test_worker_that_cannot_boot_is_recreated() -> None:
     assert ["xcrun", "simctl", "delete", "old"] in [call.args[0] for call in run.call_args_list]
 
 
-def test_stray_wda_is_matched_by_device_udid_only() -> None:
-    with patch.object(simulators.subprocess, "run") as run:
+def test_stray_wda_requires_our_build_and_exact_device(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    folder = Path(simulators.DEFAULT_WDA_DERIVED_DATA).resolve()
+    wda = "/Applications/Xcode Beta.app/usr/bin/xcodebuild test-without-building -project /x y/WebDriverAgent.xcodeproj"
+    other = wda.replace("WebDriverAgent", "AnotherProject")
+    listing = "\n".join(
+        [
+            f"101 xcodebuild {wda} -derivedDataPath {folder} -destination id=ABC-123",
+            f"102 xcodebuild {wda} -derivedDataPath {folder}-slot2 -destination platform=iOS,id=ABC-123",
+            f"103 xcodebuild {wda} -derivedDataPath {folder} -destination id=ABC-1234",
+            f"104 xcodebuild {other} -derivedDataPath {folder} -destination id=ABC-123",
+            f"105 xcodebuild {wda} -derivedDataPath /other/wda -destination id=ABC-123",
+            f"106 sh /bin/sh -c {wda} -derivedDataPath {folder} -destination id=ABC-123",
+            f"107 xcodebuild {wda} -derivedDataPath {folder}-slot2-other -destination id=ABC-123",
+            f"108 xcodebuild {wda} -derivedDataPath {folder} -destination id=ABC-123.1",
+        ]
+    )
+    with (
+        patch.object(simulators.subprocess, "run") as run,
+        patch.object(simulators.os, "kill") as signal_process,
+    ):
+        run.return_value.stdout = listing
         simulators.stop_stray_wda("ABC-123")
-    assert run.call_args.args[0] == ["pkill", "-f", "xcodebuild.*ABC-123"]
-    assert run.call_args.kwargs["check"] is False
+    assert [call.args[0] for call in signal_process.call_args_list] == [101, 102]
+
+
+def test_simulator_reservation_lasts_until_controller_cleanup(tmp_path, monkeypatch) -> None:
+    """Separate checkouts share a pool even if their artifact directories differ."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    first, second = MagicMock(), MagicMock()
+    with ExitStack() as second_cleanup:
+        second.add_cleanup.side_effect = second_cleanup.callback
+        with ExitStack() as first_cleanup:
+            first.add_cleanup.side_effect = first_cleanup.callback
+            reserve_simulators(first)
+            monkeypatch.chdir(tmp_path)
+            with pytest.raises(pytest.UsageError, match="Another UIAutomation run"):
+                reserve_simulators(second)
+        reserve_simulators(second)
 
 
 def test_slot_build_is_a_copy_on_write_clone_refreshed_when_stale(tmp_path) -> None:
@@ -189,21 +226,23 @@ def test_worker_prep_boots_and_resets_under_shared_lock(tmp_path, skip_reset: bo
     lock.__exit__.side_effect = lambda *_: events.append("unlock")
     worker = SimulatorDevice("w1", "w1", "27.2", "Booted", True, RUNTIME, PRO_TYPE)
     with (
-        patch.object(pytest_plugin, "get_preferred_simulator", return_value=BASE),
-        patch.object(pytest_plugin, "_exclusive", return_value=lock),
+        patch.object(simulator_plugin, "get_preferred_simulator", return_value=BASE),
+        patch.object(simulator_plugin, "_exclusive", return_value=lock),
         patch.object(
-            pytest_plugin,
+            simulator_plugin,
             "boot_worker_simulator",
             side_effect=lambda *_: events.append("boot") or worker,
         ),
         patch.object(
-            pytest_plugin,
+            simulator_plugin,
             "reset_simulator_app_state",
             side_effect=lambda udid: events.append(f"reset {udid}"),
         ),
-        patch.object(pytest_plugin, "slot_wda_build", side_effect=lambda *_: events.append("wda")),
+        patch.object(
+            simulator_plugin, "slot_wda_build", side_effect=lambda *_: events.append("wda")
+        ),
     ):
-        pytest_plugin._prepare_worker_simulator(config)
+        simulator_plugin._prepare_worker_simulator(config)
     expected = ["lock", "boot"] + ([] if skip_reset else ["reset w1"]) + ["unlock", "wda"]
     assert events == expected
 
@@ -212,14 +251,14 @@ def test_worker_sessions_skip_the_reset_done_during_collection(tmp_path) -> None
     options = {"--appium-server": "http://localhost:4723"}
     config = MagicMock()
     config.getoption.side_effect = lambda name, default=None: options.get(name)
-    config.stash = {pytest_plugin.RUN_DIRECTORY: tmp_path}
+    config.stash = {driver_plugin.RUN_DIRECTORY: tmp_path}
     config.workerinput = {"workerid": "gw0"}
     worker = SimulatorDevice("w0", "w0", "27.2", "Booted", True, RUNTIME, PRO_TYPE)
     with (
-        patch.object(pytest_plugin, "get_preferred_simulator", return_value=BASE),
-        patch.object(pytest_plugin, "ensure_worker_simulator", return_value=worker),
+        patch.object(driver_plugin, "get_preferred_simulator", return_value=BASE),
+        patch.object(driver_plugin, "ensure_worker_simulator", return_value=worker),
     ):
-        result = pytest_plugin.driver_config.__wrapped__(SimpleNamespace(config=config))
+        result = driver_plugin.driver_config.__wrapped__(SimpleNamespace(config=config))
     assert result.reset_simulator_state is False
     assert result.derived_data_path.endswith("wda-derived-data-slot0")
 
@@ -230,12 +269,12 @@ def test_wda_is_stopped_by_build_folder_on_any_simulator(tmp_path) -> None:
     wda = "xcodebuild test-without-building -project /x/WebDriverAgent.xcodeproj"
     listing = "\n".join(
         [
-            f"  101 {wda} -derivedDataPath {folder} -destination id=OTHER-SIM",
-            f"  102 {wda} -derivedDataPath {folder}-slot1 -destination id=WORKER",
-            f"  103 xcodebuild build -derivedDataPath {folder} -scheme SomethingElse",
-            f"  104 {wda} -derivedDataPath {folder}",
-            f"  105 {wda} -derivedDataPath {folder} -destination id=GONE",
-            "  106 /usr/bin/python3 unrelated.py",
+            f"  101 xcodebuild {wda} -derivedDataPath {folder} -destination id=OTHER-SIM",
+            f"  102 xcodebuild {wda} -derivedDataPath {folder}-slot1 -destination id=WORKER",
+            f"  103 xcodebuild xcodebuild build -derivedDataPath {folder} -scheme SomethingElse",
+            f"  104 xcodebuild {wda} -derivedDataPath {folder}",
+            f"  105 xcodebuild {wda} -derivedDataPath {folder} -destination id=GONE",
+            "  106 python3 /usr/bin/python3 unrelated.py",
         ]
     )
 
@@ -249,5 +288,5 @@ def test_wda_is_stopped_by_build_folder_on_any_simulator(tmp_path) -> None:
     ):
         run.return_value.stdout = listing
         assert simulators.stop_wda_using(folder) == [101, 104]
-    assert run.call_args.args[0] == ["ps", "-axo", "pid=,command="]
+    assert run.call_args.args[0] == ["ps", "-xwwo", "pid=,ucomm=,command="]
     assert [call.args[0] for call in signal_process.call_args_list] == [101, 104, 105]

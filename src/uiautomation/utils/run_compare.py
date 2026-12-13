@@ -14,7 +14,8 @@ from typing import Any
 
 from uiautomation.utils.ui_snapshots import diff_elements, load_snapshots
 
-MAX_MANIFEST_BYTES = 20_000_000
+from .records import MAX_MANIFEST_BYTES
+from .records import combined_outcomes as combined_outcomes
 
 
 @dataclass
@@ -27,25 +28,6 @@ class RuntimeResults:
 
     def outcome(self, nodeid: str) -> str:
         return self.tests[nodeid][1]
-
-
-def combined_outcomes(results: list[dict[str, Any]]) -> dict[str, str]:
-    """One outcome per test from its phase records, by the rule ``RunReport`` uses.
-
-    A failure in any phase fails the test; otherwise the call phase decides, and a test
-    skipped during setup is skipped.
-    """
-    outcomes: dict[str, str] = {}
-    for result in results:
-        nodeid, phase, outcome = result["nodeid"], result["phase"], result["outcome"]
-        previous = outcomes.get(nodeid)
-        if previous == "failed":
-            continue
-        if outcome == "failed" or phase == "call":
-            outcomes[nodeid] = outcome
-        elif outcome == "skipped" and previous is None:
-            outcomes[nodeid] = "skipped"
-    return outcomes
 
 
 def load_runtime(root: Path, runtime: str, device: str | None = None) -> RuntimeResults:
@@ -67,13 +49,15 @@ def load_runtime(root: Path, runtime: str, device: str | None = None) -> Runtime
                 continue
             if device is not None and target.get("device_name") != device:
                 continue
-            when = str(run.get("finished_at") or run.get("started_at") or "")
+            if not run.get("finished_at") or run.get("infrastructure_error"):
+                continue
+            when = str(run["finished_at"])
             # Snapshots are saved by workers too, so take them from every manifest.
             for screen, elements in load_snapshots(path.parent).items():
                 if screen not in side.screens or when >= side.screens[screen][0]:
                     side.screens[screen] = (when, elements)
             # Test results come from finished controller manifests, as in `history`.
-            if not run.get("finished_at") or run.get("worker") is not None:
+            if run.get("worker") is not None:
                 continue
             side.runs += 1
             for nodeid, outcome in combined_outcomes(run["results"]).items():
@@ -94,6 +78,8 @@ def compare_runtimes(
         "fixed": [],
         "still_failing": [],
         "newly_skipped": [],
+        "failed_after_skip": [],
+        "passed_after_skip": [],
         "only_before": sorted(set(old.tests) - set(new.tests)),
         "only_after": sorted(set(new.tests) - set(old.tests)),
     }
@@ -108,6 +94,10 @@ def compare_runtimes(
             tests["still_failing"].append(nodeid)
         elif was != "skipped" and now == "skipped":
             tests["newly_skipped"].append(nodeid)
+        elif was == "skipped" and now == "failed":
+            tests["failed_after_skip"].append(nodeid)
+        elif was == "skipped" and now == "passed":
+            tests["passed_after_skip"].append(nodeid)
         else:
             unchanged += 1
     screens: dict[str, dict[str, dict[str, int]]] = {}
@@ -162,6 +152,8 @@ def format_comparison(report: dict[str, Any], limit: int = 25) -> str:
 
     titles = {
         "regressed": "Regressed (passed before, fails now)",
+        "failed_after_skip": "Failed after being skipped",
+        "passed_after_skip": "Passed after being skipped",
         "fixed": "Fixed (failed before, passes now)",
         "still_failing": "Still failing",
         "newly_skipped": "Newly skipped",

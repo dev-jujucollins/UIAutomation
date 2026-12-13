@@ -12,6 +12,15 @@ from uiautomation.utils.xcresult import SwiftTest
 MAX_EMBEDDED_SCREENSHOT_BYTES = 2 * 1024 * 1024
 _SKIP_PREFIX = "Test skipped - "
 _LABELS = {"passed": "Passed", "failed": "Failed", "skipped": "Skipped"}
+_INFRASTRUCTURE_ERRORS = {
+    "missing_script": "The Swift run script is missing. Start from the repository root.",
+    "simulator_reservation": "Unable to reserve the local simulators for this run.",
+    "simulator_setup": "The simulator runtime was unavailable or still starting.",
+    "launch": "The Swift test process could not start.",
+    "interrupted": "The Swift test run was interrupted.",
+    "result_bundle": "Xcode's result bundle could not be read. Test outcomes are unknown.",
+    "no_tests": "Xcode returned no tests. Check the build log and selected test plan.",
+}
 
 _CSS = """
 :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --text:#1c1e21; --muted:#667085;
@@ -28,8 +37,8 @@ h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:17px; margin:32px 0 12px; 
 .meta { color:var(--muted); font-size:13px; }
 .pill { display:inline-block; padding:2px 10px; border-radius:999px; font-size:12px;
   font-weight:600; letter-spacing:.03em; text-transform:uppercase; vertical-align:middle; }
-.passed { color:var(--pass); } .failed { color:var(--fail); } .skipped { color:var(--skip); }
-.pill.passed { background:var(--pass-bg); } .pill.failed { background:var(--fail-bg); }
+.passed { color:var(--pass); } .failed, .error { color:var(--fail); } .skipped { color:var(--skip); }
+.pill.passed { background:var(--pass-bg); } .pill.failed, .pill.error { background:var(--fail-bg); }
 .pill.skipped { background:var(--skip-bg); }
 .tiles { display:grid; grid-template-columns:repeat(4, 1fr); gap:12px; margin:20px 0 0; }
 .tile, .card { background:var(--card); border:1px solid var(--line); border-radius:10px; }
@@ -66,12 +75,18 @@ def format_duration(seconds: float) -> str:
 
 def verdict(manifest: dict[str, Any]) -> str:
     """One word for the run: failed, passed, or (nothing ran) error."""
+    if manifest.get("infrastructure_error"):
+        return "error"
     summary = manifest.get("summary") or {}
     if summary.get("failed"):
         return "failed"
     if summary.get("passed") or summary.get("skipped"):
         return "passed" if manifest.get("exit_status") in (0, None) else "failed"
     return "failed"
+
+
+def _infrastructure_message(manifest: dict[str, Any]) -> str:
+    return _INFRASTRUCTURE_ERRORS.get(str(manifest.get("infrastructure_error")), "Run incomplete.")
 
 
 def _app(suite: str) -> str:
@@ -148,7 +163,12 @@ def render_report(
             '<div class="card failure" style="margin-top:20px"><h3>Simulator problem</h3>'
             f'<div class="reason">{escape(str(manifest["simulator_problem"]))}</div></div>'
         )
-    if not tests:
+    if manifest.get("infrastructure_error"):
+        parts.append(
+            '<div class="card failure" style="margin-top:20px"><h3>Infrastructure error</h3>'
+            f'<div class="reason">{escape(_infrastructure_message(manifest))}</div></div>'
+        )
+    elif not tests:
         parts.append(
             '<div class="card failure" style="margin-top:20px"><h3>No tests ran</h3>'
             '<div class="reason">The build or test startup failed. '
@@ -267,8 +287,11 @@ def render_email_html(manifest: dict[str, Any], tests: list[SwiftTest], label: s
         rows.append("</ul>")
         if len(failures) > 20:
             rows.append(f"<p>… {len(failures) - 20} more; see the attached report.</p>")
-    rows.append(
-        '<p style="color:#667085;font-size:13px">The attached report.html has screenshots '
-        "and every test's result.</p></div>"
-    )
+    if manifest.get("infrastructure_error"):
+        rows.append(f"<p>{escape(_infrastructure_message(manifest))}</p></div>")
+    else:
+        rows.append(
+            '<p style="color:#667085;font-size:13px">The attached report.html has screenshots '
+            "and every test's result.</p></div>"
+        )
     return "\n".join(rows)

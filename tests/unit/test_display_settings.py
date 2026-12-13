@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from uiautomation import pytest_plugin
+from uiautomation.plugins import driver as pytest_plugin
 from uiautomation.utils import simulator_control as simulators
 from uiautomation.utils.run_history import rerun_options
 

@@ -218,7 +218,7 @@ def test_inventory_timeout_propagates_instead_of_selecting_fallback() -> None:
     assert run.call_args.kwargs["timeout"] == 30
 
 
-def test_preferred_name_wins_on_unpinned_runtime() -> None:
+def test_preferred_name_breaks_ties_on_newest_runtime() -> None:
     """A newer point runtime should still pick a preferred model, not the alphabetical max."""
     devices = [
         SimulatorDevice("iPhone Air", "air", "27.3", "Shutdown", True),
@@ -230,8 +230,8 @@ def test_preferred_name_wins_on_unpinned_runtime() -> None:
         assert get_preferred_simulator().udid == "pro"
 
 
-def test_iphone_18_pro_beats_other_pinned_models() -> None:
-    """An unpinned iPhone 18 Pro runtime still outranks an exactly pinned older model."""
+def test_latest_runtime_beats_older_booted_model() -> None:
+    """Shutdown devices on newer iOS outrank booted older versions."""
     devices = [
         SimulatorDevice("iPhone 17 Pro", "old", "26.4", "Booted", True),
         SimulatorDevice("iPhone 18 Pro", "pro", "27.3", "Shutdown", True),
@@ -240,17 +240,29 @@ def test_iphone_18_pro_beats_other_pinned_models() -> None:
         assert get_preferred_simulator().udid == "pro"
 
 
-def test_pinned_runtime_beats_newer_runtime_of_same_model() -> None:
-    """A newer, untested runtime must not displace the pinned one for the same model."""
+@pytest.mark.parametrize("name", [None, "iPhone 18 Pro"])
+def test_latest_runtime_wins_and_explicit_version_is_exact(name) -> None:
     devices = [
         SimulatorDevice("iPhone 18 Pro", "newer", "27.3", "Shutdown", True),
-        SimulatorDevice("iPhone 18 Pro", "pinned", "27.2", "Shutdown", True),
+        SimulatorDevice("iPhone 18 Pro", "old", "27.2", "Booted", True),
+        SimulatorDevice("iPhone 18 Pro", "gone", "28.0", "Shutdown", False),
     ]
-    chosen, why = simulators.select_simulator(devices)
-    assert (chosen.udid, why) == (
-        "pinned",
-        "highest-ranked preferred model, on its pinned runtime",
-    )
+    assert simulators.select_simulator(devices, name)[0].udid == "newer"
+    assert simulators.select_simulator(devices, name, "27.2")[0].udid == "old"
+    devices.append(SimulatorDevice("iPhone 18 Pro", "next", "27.10", "Shutdown", True))
+    assert simulators.select_simulator(devices, name)[0].udid == "next"
+
+
+def test_latest_eligible_runtime_beats_model_priority() -> None:
+    devices = [
+        SimulatorDevice("iPhone 18 Pro", "pro", "27.2", "Booted", True),
+        SimulatorDevice("iPhone 17 Pro", "new", "27.3", "Shutdown", True),
+        SimulatorDevice("UIAutomation Worker 1", "worker", "28.0", "Booted", True),
+        SimulatorDevice("UIAutomation CI", "ci", "28.0", "Shutdown", True),
+    ]
+    assert simulators.select_simulator(devices)[0].udid == "new"
+    assert simulators.select_simulator(devices, "iPhone 18 Pro")[0].udid == "pro"
+    assert simulators.select_simulator(devices, "UIAutomation CI")[0].udid == "ci"
 
 
 def test_reset_denies_contacts_after_privacy_reset() -> None:
@@ -270,14 +282,13 @@ def test_reset_denies_contacts_after_privacy_reset() -> None:
 @pytest.mark.parametrize(
     "name, version, expected, reason",
     [
-        (None, None, "pro", "highest-ranked preferred model, on the newest installed runtime"),
-        ("iPhone Air", None, "air", "matches --device-name; newest matching runtime"),
+        (None, None, "pro", "newest matching runtime, highest-ranked preferred model"),
+        ("iPhone Air", None, "air", "matches --device-name, newest matching runtime"),
         (
             "iPhone 17 Pro",
             "26.4",
             "old",
-            "matches --device-name and --platform-version; "
-            "highest-ranked preferred model, on its pinned runtime",
+            "matches --device-name and --platform-version",
         ),
     ],
 )
@@ -291,8 +302,6 @@ def test_selection_explains_its_choice(name, version, expected, reason) -> None:
     assert (chosen.udid, why) == (expected, reason)
 
 
-def test_selection_without_preferred_models_says_so() -> None:
+def test_selection_falls_back_to_available_custom_model() -> None:
     devices = [SimulatorDevice("Custom Phone", "c", "27.2", "Shutdown", True)]
-    assert simulators.select_simulator(devices)[1] == (
-        "no preferred model available; newest runtime"
-    )
+    assert simulators.select_simulator(devices)[1] == ("newest matching runtime")

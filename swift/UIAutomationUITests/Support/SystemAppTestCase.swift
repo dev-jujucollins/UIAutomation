@@ -2,7 +2,7 @@ import XCTest
 
 /// Base class for tests that drive one of Apple's system apps by bundle ID.
 ///
-/// Each test relaunches the app, terminates it afterwards, and attaches the app's
+/// Each participating test launches the app, terminates it afterwards, and attaches the app's
 /// accessibility hierarchy and a screenshot to any failure.
 @MainActor
 class SystemAppTestCase: XCTestCase {
@@ -15,11 +15,19 @@ class SystemAppTestCase: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+    }
+
+    /// Call once, after any opt-in guard, so a skipped test never touches the app.
+    final func launchApp() throws {
         app = XCUIApplication(bundleIdentifier: Self.bundleID)
         try prepareForLaunch()
         // launch() terminates a running instance first, so every test starts cold.
         app.launch()
+        try didLaunch()
     }
+
+    /// Prepare app-specific page objects and handle first-launch prompts.
+    func didLaunch() throws {}
 
     /// Device or permission setup that must happen before the app starts.
     func prepareForLaunch() throws {}

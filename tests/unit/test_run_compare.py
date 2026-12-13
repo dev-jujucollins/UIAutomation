@@ -118,6 +118,8 @@ def test_comparison_sorts_every_test_into_one_change(tmp_path: Path) -> None:
         "fixed": [FILES],
         "still_failing": [PHOTOS],
         "newly_skipped": [SAFARI],
+        "failed_after_skip": [],
+        "passed_after_skip": [],
         "only_before": [],
         "only_after": [NEW],
     }
@@ -191,3 +193,26 @@ def test_cli_exits_1_only_on_regressions(tmp_path: Path, capsys) -> None:
     assert json.loads(capsys.readouterr().out)["tests"]["regressed"] == [FILES]
     _run(tmp_path, "g", "27.4", "2026-11-28T06:00:00+00:00", {SETTINGS: "passed"})
     assert cli.main([*args, "--from", "27.2", "--to", "27.4"]) == 0
+
+
+def test_all_nine_transitions_keep_new_results_visible(tmp_path: Path) -> None:
+    states = ("passed", "skipped", "failed")
+    cases = {f"{a}-{b}": (a, b) for a in states for b in states}
+    for index, version in enumerate(("1", "2")):
+        _run(tmp_path, version, version, "done", {k: v[index] for k, v in cases.items()})
+    report = compare_runtimes(tmp_path, "1", "2")
+    assert report["unchanged_tests"] == 2
+    assert report["tests"]["failed_after_skip"] == ["skipped-failed"]
+    assert report["tests"]["passed_after_skip"] == ["skipped-passed"]
+    assert sum(map(len, report["tests"].values())) == 7
+    assert "Failed after being skipped" in format_comparison(report)
+
+
+def test_partial_snapshots_and_setup_errors_are_excluded(tmp_path: Path) -> None:
+    _run(tmp_path, "partial", "1", None, {}, {"home": {"Old": 1}})
+    _run(tmp_path, "infra", "1", "done", {})
+    path = tmp_path / "infra/run.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "infrastructure_error": "launch"}))
+    side = load_runtime(tmp_path, "1")
+    assert side.runs == 0
+    assert not side.screens

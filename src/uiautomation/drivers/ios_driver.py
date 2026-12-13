@@ -19,8 +19,9 @@ from uiautomation.utils.appium_service import (
     start_appium_service,
 )
 from uiautomation.utils.simulator_control import (
+    DEFAULT_WDA_DERIVED_DATA,
     boot_simulator,
-    find_simulator,
+    get_preferred_simulator,
     open_simulator_app,
     reset_simulator_app_state,
     shutdown_simulator,
@@ -58,8 +59,8 @@ class IOSDriverConfig:
     """Configuration for iOS driver."""
 
     platform_name: str = "iOS"
-    platform_version: str = "27.2"
-    device_name: str = "iPhone 18 Pro"
+    platform_version: str | None = None
+    device_name: str | None = None
     automation_name: str = "XCUITest"
     appium_server_url: str = "http://localhost:4723"
     no_reset: bool = False
@@ -74,7 +75,7 @@ class IOSDriverConfig:
     show_xcode_log: bool = True
     prebuild_wda_for_simulator: bool = False
     appium_log_path: str = "artifacts/appium.log"
-    derived_data_path: str | None = "artifacts/wda-derived-data"
+    derived_data_path: str | None = DEFAULT_WDA_DERIVED_DATA
 
     # Physical device settings
     udid: str | None = None  # Device UDID (required for physical devices)
@@ -134,8 +135,10 @@ class IOSDriver:
         """Build XCUITest options from configuration."""
         options = XCUITestOptions()
         options.platform_name = self.config.platform_name
-        options.platform_version = self.config.platform_version
-        options.device_name = self.config.device_name
+        if self.config.platform_version is not None:
+            options.platform_version = self.config.platform_version
+        if self.config.device_name is not None:
+            options.device_name = self.config.device_name
         options.automation_name = self.config.automation_name
         options.no_reset = self.config.no_reset
         options.new_command_timeout = self.config.new_command_timeout
@@ -175,14 +178,19 @@ class IOSDriver:
 
     def _prepare_simulator(self) -> None:
         """Boot configured simulator before starting driver."""
-        if self.config.udid or not self.config.auto_boot_simulator:
+        if self.config.udid:
             return
-
-        simulator = find_simulator(self.config.device_name, self.config.platform_version)
-        if simulator is None:
-            raise RuntimeError(
-                f"Simulator not found for {self.config.device_name} iOS {self.config.platform_version}."
-            )
+        if (
+            not self.config.auto_boot_simulator
+            and self.config.device_name
+            and self.config.platform_version
+        ):
+            return
+        simulator = get_preferred_simulator(self.config.device_name, self.config.platform_version)
+        self.config.device_name = simulator.name
+        self.config.platform_version = simulator.platform_version
+        if not self.config.auto_boot_simulator:
+            return
         stop_stray_wda(simulator.udid)
         if self.config.derived_data_path:
             # A run left on another simulator holds the port this session needs.
@@ -233,6 +241,11 @@ class IOSDriver:
         Returns:
             Self for method chaining.
         """
+        if not self.config.udid and not is_local_appium_url(self.config.appium_server_url):
+            raise RuntimeError(
+                "Simulator sessions require local Appium. "
+                "For a physical device on a remote server, specify its UDID."
+            )
         try:
             self._prepare_simulator()
             self._ensure_appium_server()
@@ -248,8 +261,8 @@ class IOSDriver:
                 logging.getLogger(__name__).exception("Cleanup failed after session startup error")
             details = f"\nRecent Appium log:\n{log_tail}" if log_tail else ""
             raise RuntimeError(
-                f"Failed to start iOS Appium session for {self.config.device_name} "
-                f"iOS {self.config.platform_version}.{details}"
+                f"Failed to start iOS Appium session for {self.config.device_name or 'device'} "
+                f"on iOS {self.config.platform_version or 'auto'}.{details}"
             ) from error
         return self
 

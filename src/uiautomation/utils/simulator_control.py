@@ -4,21 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 from dataclasses import dataclass
 from itertools import takewhile
 from pathlib import Path
+from typing import TextIO
 from urllib.parse import quote
 
-PREFERRED_SIMULATORS: tuple[tuple[str, str], ...] = (
-    ("iPhone 18 Pro", "27.2"),
-    ("iPhone 17 Pro", "26.4"),
-    ("iPhone 16 Pro", "18.5"),
-    ("iPhone 17 Pro", "26.2"),
-    ("iPhone 17 Pro", "26.0"),
-    ("iPhone 15", "17.0"),
-)
+DEFAULT_WDA_DERIVED_DATA = "artifacts/wda-derived-data"
+
+PREFERRED_MODELS = ("iPhone 18 Pro", "iPhone 17 Pro", "iPhone 16 Pro", "iPhone 15")
 
 DEFAULT_RESET_BUNDLE_IDS: tuple[str, ...] = (
     "com.apple.Preferences",
@@ -33,6 +30,28 @@ CONTACTS_DENIED_BUNDLE_IDS: tuple[str, ...] = (
     "com.apple.reminders",
     "com.apple.mobileslideshow",
 )
+
+
+def reserve_simulator_pool() -> TextIO:
+    """Hold the shared simulator pool until the caller closes the returned file."""
+    import fcntl
+
+    path = Path.home() / "Library" / "Caches" / "UIAutomation" / "simulators.lock"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = path.open("a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock.close()
+            raise
+        return lock
+    except BlockingIOError as error:
+        raise BlockingIOError(
+            "Another UIAutomation run is using the local simulators. Wait for it to finish."
+        ) from error
+    except OSError as error:
+        raise OSError(f"Cannot reserve local simulators: {error}") from error
 
 
 @dataclass(frozen=True)
@@ -148,36 +167,33 @@ def select_simulator(
             f"No available simulator matches name={device_name!r}, iOS={platform_version!r}. "
             f"Available: {choices or 'none'}."
         )
-    constraints = [
-        option
-        for option, value in (
-            ("--device-name", device_name),
-            ("--platform-version", platform_version),
+    # Prefer regular phones over unsupported Duo and custom project devices.
+    # Exact filters still allow targeting any of these explicitly.
+    if device_name is None:
+        phones = [
+            device
+            for device in simulators
+            if device.name.startswith("iPhone ") and device.name != "iPhone Duo"
+        ]
+        simulators = phones or simulators
+
+    newest = max(map(version_key, simulators))
+    candidates = [device for device in simulators if version_key(device) == newest]
+    reason = "newest matching runtime" if platform_version is None else "matches --platform-version"
+    if device_name is not None:
+        reason = (
+            "matches --device-name and --platform-version"
+            if platform_version
+            else "matches --device-name, newest matching runtime"
         )
-        if value is not None
-    ]
-    matched = f"matches {' and '.join(constraints)}; " if constraints else ""
-
-    # Model order decides first, so iPhone 18 Pro wins on any installed runtime.
-    for preferred_name in dict.fromkeys(name for name, _ in PREFERRED_SIMULATORS):
-        candidates = [device for device in simulators if device.name == preferred_name]
-        if candidates:
-            pinned = {version for name, version in PREFERRED_SIMULATORS if name == preferred_name}
-            chosen = max(
-                candidates,
-                key=lambda device: (device.platform_version in pinned, version_key(device)),
-            )
-            runtime = (
-                "its pinned runtime"
-                if chosen.platform_version in pinned
-                else "the newest installed runtime"
-            )
-            return chosen, f"{matched}highest-ranked preferred model, on {runtime}"
-
-    chosen = max(simulators, key=lambda device: (version_key(device), device.name))
-    if constraints:
-        return chosen, f"{matched}newest matching runtime"
-    return chosen, "no preferred model available; newest runtime"
+    else:
+        for model in PREFERRED_MODELS:
+            matches = [device for device in candidates if device.name == model]
+            if matches:
+                candidates = matches
+                reason += ", highest-ranked preferred model"
+                break
+    return min(candidates, key=lambda device: (device.name, device.udid)), reason
 
 
 def version_key(device: SimulatorDevice) -> tuple[int, ...]:
@@ -249,19 +265,14 @@ def boot_worker_simulator(base: SimulatorDevice, slot: int) -> SimulatorDevice:
 
 
 def stop_stray_wda(udid: str) -> None:
-    """Stop WebDriverAgent ``xcodebuild`` runs left on this simulator by an interrupted run.
+    """Stop this checkout's stale WebDriverAgent sessions for the exact simulator.
 
     When a session start is interrupted, its ``xcodebuild test-without-building`` outlives
     Appium and holds the device, so later ``simctl`` calls hang. Appium only clears these
     when its next session starts, after our simulator reset has already blocked.
     """
-    subprocess.run(  # noqa: S603
-        ["pkill", "-f", f"xcodebuild.*{udid}"],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    if udid:
+        _stop_wda(Path(DEFAULT_WDA_DERIVED_DATA).resolve(), udid=udid)
 
 
 def stop_wda_using(derived_data: Path) -> list[int]:
@@ -274,21 +285,40 @@ def stop_wda_using(derived_data: Path) -> list[int]:
     Returns:
         Process IDs that were signalled.
     """
+    return _stop_wda(derived_data)
+
+
+def _stop_wda(derived_data: Path, *, udid: str | None = None) -> list[int]:
+    """Signal only WDA test sessions using our build and, if supplied, our device."""
+    # Ask macOS for the executable name separately. Xcode's path can contain spaces,
+    # and a shell or editor may mention a complete xcodebuild command in its args.
     listing = subprocess.run(  # noqa: S603
-        ["ps", "-axo", "pid=,command="],
+        ["ps", "-xwwo", "pid=,ucomm=,command="],
         check=False,
         capture_output=True,
         text=True,
         timeout=30,
     )
-    # Followed by a space or the end of the line, so a worker's "<folder>-slot1" never matches.
-    flag = f"-derivedDataPath {derived_data} "
+    # Only device-specific cleanup may search our other slots. Folder cleanup
+    # handles the shared serial port and must leave every worker alone.
+    suffix = r"(?:-slot\d+)?" if udid is not None else ""
+    folder = re.compile(
+        rf" -derivedDataPath {re.escape(str(derived_data))}{suffix}"
+        r"(?=$| -| test-without-building(?: |$)| [A-Z_][A-Z0-9_]*=)"
+    )
     stopped = []
     for line in listing.stdout.splitlines():
-        pid, _, command = line.strip().partition(" ")
-        if "xcodebuild" not in command or "WebDriverAgent" not in command:
+        fields = line.split(maxsplit=2)
+        if len(fields) != 3 or not fields[0].isdigit():
             continue
-        if flag not in command + " " or not pid.isdigit():
+        pid, executable, command = fields
+        if executable != "xcodebuild":
+            continue
+        if " test-without-building " not in command + " " or not folder.search(command):
+            continue
+        if not re.search(r" -project (?:(?:(?! -).)+/)?WebDriverAgent\.xcodeproj(?: |$)", command):
+            continue
+        if udid is not None and not re.search(rf"[ ,]id={re.escape(udid)}(?:[ ,]|$)", command):
             continue
         try:
             os.kill(int(pid), signal.SIGTERM)
