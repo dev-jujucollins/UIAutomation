@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import xml.etree.ElementTree as ET
 from typing import Literal, cast
 
 from appium.webdriver.webdriver import WebDriver
@@ -75,6 +76,11 @@ class MapsPage(BasePage):
         '/XCUIElementTypeOther[`name BEGINSWITH "TitleLabel-SubtitleLabel"`]',
     )
     STEPS_BUTTON = (BasePage.By.ACCESSIBILITY_ID, "StepsLabel-StepsLabel")
+    STEP_LIST = (BasePage.By.ACCESSIBILITY_ID, "RouteStepListCollectionView")
+    STEP_DETAILS = (
+        BasePage.By.IOS_PREDICATE,
+        "type == 'XCUIElementTypeButton' AND name == 'NavigationCell' AND label == 'Details'",
+    )
     NAV_TRAY = (BasePage.By.ACCESSIBILITY_ID, "NavTray")
     NAV_MANEUVER = (BasePage.By.ACCESSIBILITY_ID, "NavManeuverSignView")
     NAV_DESTINATION = (BasePage.By.ACCESSIBILITY_ID, "DefaultLabel")
@@ -385,8 +391,8 @@ class MapsPage(BasePage):
             )
         )
 
-    def start_navigation(self, destination: str) -> str:
-        """Start simulated guidance and require a maneuver and destination tray."""
+    def open_steps(self, destination: str) -> str:
+        """Check the first maneuver and destination in preview or My Location guidance."""
         self.ready_control(self.STEPS_BUTTON).click()
         self.ready_control(self.NAV_TRAY)
         tray_label = self.ready_control(self.NAV_DESTINATION).get_attribute("label")
@@ -397,11 +403,65 @@ class MapsPage(BasePage):
         assert isinstance(maneuver, str) and maneuver.strip(), maneuver
         return maneuver
 
+    def _expand_tray(self) -> None:
+        """Open a collapsed tray without toggling an already open one."""
+        if not self._visible(self.END_ROUTE):
+            self.ready_control(self.NAV_GRABBER).click()
+
+    @staticmethod
+    def _step_legs(source: str) -> tuple[list[str], list[int]]:
+        """Read stops and maneuver counts from the same Details snapshot."""
+        steps = ET.fromstring(source).find(
+            ".//XCUIElementTypeCollectionView[@name='RouteStepListCollectionView'][@visible='true']"
+        )
+        stops: list[str] = []
+        counts: list[int] = []
+        if steps is None:
+            return stops, counts
+
+        maneuvers = 0
+        for cell in steps.findall("XCUIElementTypeCell"):
+            if cell.get("name") == "RouteStepWaypointCollectionCell":
+                if stops:
+                    counts.append(maneuvers)
+                title = cell.find(".//XCUIElementTypeStaticText[@name='PrimaryTextLabel']")
+                stops.append(title.get("label", "") if title is not None else "")
+                maneuvers = 0
+            elif cell.get("name") == "RouteStepManeuverCollectionCell":
+                turn = cell.find(".//XCUIElementTypeStaticText[@name='SecondaryTextLabel']")
+                if turn is not None and turn.get("label", "").strip():
+                    maneuvers += 1
+        return stops, counts
+
+    def require_step_details(self, *expected: str) -> None:
+        """Open Details and require instructions between each pair of stops in order."""
+        self._expand_tray()
+        self.ready_control(self.STEP_DETAILS).click()
+        self.ready_control(self.STEP_LIST)
+        stops: list[str] = []
+        counts: list[int] = []
+
+        def complete(_: object) -> bool:
+            nonlocal stops, counts
+            stops, counts = self._step_legs(self.get_page_source())
+            return stops == list(expected) and bool(counts) and all(counts)
+
+        try:
+            self._get_wait(None).until(complete)
+        except TimeoutException as error:
+            raise AssertionError(
+                f"Expected Maps instructions between {list(expected)}, "
+                f"found stops {stops} with maneuvers per leg {counts}"
+            ) from error
+
     def end_navigation(self) -> None:
-        """End a test-started route through Maps' own End Route control."""
+        """Close Details and end the preview or active route, even after a failed check."""
+        if self._visible(self.STEP_LIST):
+            self.ready_control(self.CARD_CLOSE).click()
+            self.ready_control(self.NAV_TRAY)
         if not self._visible(self.NAV_TRAY):
             return
-        self.ready_control(self.NAV_GRABBER).click()
+        self._expand_tray()
         self.ready_control(self.END_ROUTE).click()
         self.ready_control(self.PLACE)
 

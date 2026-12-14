@@ -84,16 +84,19 @@ final class MapsTests: SystemAppTestCase {
         return driving
     }
 
-    /// Drive from the Palace of Fine Arts to the bridge and back to the Palace. (journey)
+    /// Verify driving instructions to the bridge and back to the Palace. (journey)
     func testPlaceDirectionsRoundTrip() throws {
         try launchApp()
         let maps = try maps()
         let outbound = try planDrive(maps)
         try maps.chooseWaypoint(.addStop, place: Self.palace, city: Self.city)
         let roundTrip = try maps.selectMode(.drive, previous: outbound)
-        try maps.requireWaypoints([Self.palace, Self.bridge, Self.palace])
+        let stops = [Self.palace, Self.bridge, Self.palace]
+        try maps.requireWaypoints(stops)
         XCTAssertTrue(roundTrip.components(separatedBy: ", ").contains("1 stop"), roundTrip)
-        try maps.closeToHome()
+        addCleanup { try maps.endNavigation() }
+        try maps.openSteps(to: Self.palace)
+        try maps.requireStepDetails(stops)
     }
 
     /// Drive, walk, and drive again with fresh metrics for the same two places. (journey)
@@ -130,7 +133,7 @@ final class MapsTests: SystemAppTestCase {
         try maps.openDirections()
         XCTAssertEqual(maps.waypoints(), ["My Location", Self.bridge])
         XCTAssertTrue(MapsPage.validSummary(try maps.routeSummary()))
-        XCTAssertFalse(try maps.startNavigation(to: Self.bridge).isEmpty)
+        try maps.openSteps(to: Self.bridge)
     }
 
     // MARK: Diagnostics (opt-in)

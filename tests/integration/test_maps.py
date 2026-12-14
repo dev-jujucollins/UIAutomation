@@ -41,14 +41,17 @@ def _plan_drive(maps: MapsPage) -> str:
 
 
 @pytest.mark.journey
-def test_place_directions_round_trip(maps_home: MapsPage) -> None:
-    """Drive from the Palace of Fine Arts to the bridge and back to the Palace."""
+def test_place_directions_round_trip(maps_home: MapsPage, request: pytest.FixtureRequest) -> None:
+    """Verify driving instructions to the bridge and back to the Palace."""
     outbound = _plan_drive(maps_home)
     maps_home.choose_waypoint("Add Stop", ORIGIN, CITY)
     round_trip = maps_home.select_mode("drive", previous=outbound)
-    maps_home.require_waypoints(ORIGIN, DESTINATION, ORIGIN)
+    stops = (ORIGIN, DESTINATION, ORIGIN)
+    maps_home.require_waypoints(*stops)
     assert "1 stop" in round_trip.split(", "), round_trip
-    maps_home.close_to_home()
+    request.addfinalizer(maps_home.end_navigation)
+    maps_home.open_steps(ORIGIN)
+    maps_home.require_step_details(*stops)
 
 
 @pytest.mark.journey
@@ -79,4 +82,4 @@ def test_directions_from_apple_park_location(apple_park_maps: MapsPage) -> None:
     apple_park_maps.open_directions()
     assert apple_park_maps.waypoints() == ["My Location", "Golden Gate Bridge"]
     assert apple_park_maps.valid_summary(apple_park_maps.route_summary())
-    assert apple_park_maps.start_navigation("Golden Gate Bridge")
+    assert apple_park_maps.open_steps("Golden Gate Bridge")

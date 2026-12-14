@@ -232,7 +232,7 @@ def test_navigation_requires_destination_and_maneuver() -> None:
     controls[page.NAV_DESTINATION].get_attribute.return_value = "To Golden Gate Bridge, 1 hr 10 min"
     controls[page.NAV_MANEUVER].get_attribute.return_value = "80 ft, Turn right"
     page.ready_control = MagicMock(side_effect=controls.__getitem__)
-    assert page.start_navigation("Golden Gate Bridge") == "80 ft, Turn right"
+    assert page.open_steps("Golden Gate Bridge") == "80 ft, Turn right"
     controls[page.STEPS_BUTTON].click.assert_called_once()
     page.ready_control.assert_any_call(page.NAV_TRAY)
 
@@ -242,12 +242,95 @@ def test_navigation_rejects_wrong_destination() -> None:
     page.ready_control = MagicMock()
     page.ready_control.return_value.get_attribute.return_value = "To Another Place, 10 min"
     with pytest.raises(AssertionError):
-        page.start_navigation("Golden Gate Bridge")
+        page.open_steps("Golden Gate Bridge")
+
+
+def _step_snapshot(rows: list[tuple[str, str]], *, visible: bool = True) -> str:
+    """Build a small representative Maps Details snapshot."""
+    cells = []
+    for kind, label in rows:
+        primary, secondary = (label, "Street address") if kind == "Waypoint" else ("25 ft", label)
+        cells.append(
+            f'<XCUIElementTypeCell name="RouteStep{kind}CollectionCell">'
+            f'<XCUIElementTypeStaticText name="PrimaryTextLabel" label="{primary}"/>'
+            f'<XCUIElementTypeStaticText name="SecondaryTextLabel" label="{secondary}"/>'
+            "</XCUIElementTypeCell>"
+        )
+    return (
+        '<AppiumAUT><XCUIElementTypeCollectionView name="RouteStepListCollectionView" '
+        f'visible="{str(visible).lower()}">{"".join(cells)}</XCUIElementTypeCollectionView></AppiumAUT>'
+    )
+
+
+PALACE = ("Waypoint", "Palace")
+BRIDGE = ("Waypoint", "Bridge")
+TURN = ("Maneuver", "Turn right")
+
+
+def test_step_details_waits_for_both_legs_without_retapping() -> None:
+    page = MapsPage(MagicMock())
+    page._wait = WebDriverWait(page.driver, 1, 0.001)
+    page._visible = MagicMock(return_value=None)
+    controls = {key: MagicMock() for key in (page.NAV_GRABBER, page.STEP_DETAILS, page.STEP_LIST)}
+    page.ready_control = MagicMock(side_effect=controls.__getitem__)
+    rows = [PALACE, TURN, BRIDGE, TURN, TURN, PALACE]
+    page.get_page_source = MagicMock(
+        side_effect=[
+            _step_snapshot(rows, visible=False),
+            _step_snapshot(rows[:3]),
+            _step_snapshot(rows),
+        ]
+    )
+
+    page.require_step_details("Palace", "Bridge", "Palace")
+
+    assert page.get_page_source.call_count == 3
+    controls[page.NAV_GRABBER].click.assert_called_once()
+    controls[page.STEP_DETAILS].click.assert_called_once()
+    assert page.ready_control.call_args_list == [
+        call(page.NAV_GRABBER),
+        call(page.STEP_DETAILS),
+        call(page.STEP_LIST),
+    ]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [PALACE, BRIDGE, TURN, PALACE],
+        [PALACE, TURN, BRIDGE, PALACE, TURN],
+        [PALACE, TURN, BRIDGE, ("Maneuver", "  "), PALACE],
+        [PALACE, TURN, BRIDGE, TURN],
+        [BRIDGE, TURN, PALACE, TURN, PALACE],
+    ],
+)
+def test_step_details_rejects_missing_turns_or_wrong_stops(rows: list[tuple[str, str]]) -> None:
+    page = MapsPage(MagicMock())
+    page._wait = WebDriverWait(page.driver, 0)
+    page._visible = MagicMock(return_value=MagicMock())
+    page.ready_control = MagicMock()
+    page.get_page_source = MagicMock(return_value=_step_snapshot(rows))
+
+    with pytest.raises(AssertionError, match="maneuvers per leg"):
+        page.require_step_details("Palace", "Bridge", "Palace")
+
+
+def test_end_navigation_closes_details_and_uses_open_tray() -> None:
+    page = MapsPage(MagicMock())
+    page._visible = MagicMock(return_value=MagicMock())
+    controls = {
+        key: MagicMock() for key in (page.CARD_CLOSE, page.NAV_TRAY, page.END_ROUTE, page.PLACE)
+    }
+    page.ready_control = MagicMock(side_effect=controls.__getitem__)
+    page.end_navigation()
+    controls[page.CARD_CLOSE].click.assert_called_once()
+    controls[page.END_ROUTE].click.assert_called_once()
+    page.ready_control.assert_called_with(page.PLACE)
 
 
 def test_end_navigation_uses_owned_route_control() -> None:
     page = MapsPage(MagicMock())
-    page._visible = MagicMock(return_value=MagicMock())
+    page._visible = MagicMock(side_effect=lambda key: MagicMock() if key == page.NAV_TRAY else None)
     page.ready_control = MagicMock()
     page.end_navigation()
     assert [call.args[0] for call in page.ready_control.call_args_list] == [

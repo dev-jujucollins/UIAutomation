@@ -183,9 +183,10 @@ If simulators are still starting after an update, see [setup troubleshooting](do
 
 Messages tests never send messages. Maps sets the simulator location to
 Apple Park. With location access denied, the route tests enter the Palace
-of Fine Arts as the origin, check the return trip via Golden Gate Bridge
-and verify driving and walking previews. Only the opt-in guidance test
-starts navigation from My Location.
+of Fine Arts as the origin. The round trip opens **Steps** and **Details**
+and checks for driving instructions to Golden Gate Bridge and back.
+A separate test switches between driving and walking previews. Only the
+opt-in guidance test starts navigation from My Location.
 
 See [Maps](docs/maps-testing.md), [Messages](docs/messages-testing.md),
 [Reminders](docs/reminders-testing.md), [Safari](docs/safari-testing.md),

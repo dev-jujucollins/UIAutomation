@@ -28,7 +28,7 @@ cases, including the guidance case below, passed on iOS 27.2 in November 2026.
 | Search editing | Replace and clear landmark/address text; cancel returns home |
 | Place details | Search resolves Golden Gate Bridge; place header identity matches and Directions is usable |
 | Directions entry | Deny location access, open Directions from the bridge card, enter the Palace of Fine Arts as the origin and confirm both waypoints |
-| Round trip | Add the Palace as the return stop, confirm Palace, bridge, Palace in that order, and require updated metrics and a one-stop summary |
+| Round trip | Add the Palace as the return stop, confirm Palace, bridge, Palace in that order, and require updated metrics and a one-stop summary. Open Steps and Details and require instructions for both legs |
 | Travel modes | Drive, walk, then drive again. Verify the selected mode, both waypoints and updated duration or distance after each switch |
 | Repeatability | Two search/dismiss cycles return to usable home controls |
 | Apple Park guidance (opt-in) | Recenter on simulated Apple Park, route from My Location to Golden Gate Bridge, start guidance, and end the route |
@@ -38,9 +38,17 @@ link could report success while Maps stayed on the home screen. Search now
 opens the Golden Gate Bridge place card. With location denied, `Choose an origin`
 is the starting state. The test opens that row, types `Palace of Fine Arts San
 Francisco` and selects the exact landmark and city in the waypoint results.
-The round trip uses `Add Stop` to return to the same place. Neither test starts
-guidance. To run the Maps cases in their normal suite order, use
-`uv run uiautomation all maps`.
+The round trip uses **Add Stop** to return to the Palace. Both runners
+tap **Steps**, check the first maneuver and the final destination, then
+open **Details** from the route tray. In that list, the test requires the
+Palace, bridge and Palace in order with at least one nonblank instruction
+between each pair. A waypoint address or a distance alone cannot pass.
+Cleanup closes Details, taps **End Route** and returns to Maps home, even
+if the instruction check fails.
+
+With a manual origin, Steps previews the route without using the simulator’s
+current location. The travel-mode test stays in the planner. To run both in
+their normal suite order, use `uv run uiautomation all maps`.
 
 Network responses receive bounded waits. Assertions do not pin exact ETAs,
 route distance, rankings, ratings, business hours, or route geometry.
@@ -66,7 +74,7 @@ uv run pytest --run-integration --run-maps-navigation -m maps_navigation \
 
 Use any existing simulator name in place of `UIAutomation Maps`. The navigation
 case skips without `--run-maps-navigation` and requires `--device-name`. No Maps
-test changes a physical device's location. On the observed iOS 27 simulator,
+test changes a physical device's location. With **My Location** as the origin,
 **Steps** starts turn-by-turn guidance. Teardown taps **End Route** and dismisses
 the place card. The simulator proves guidance starts; real movement, rerouting,
 and navigation audio still
@@ -96,7 +104,7 @@ Known first-run notification, widget-location, advertising information, and rout
 safety sheets are handled explicitly. Unknown alerts fail instead of being silently accepted.
 Notification permission is denied when prompted. Searches may remain in Recents;
 tests do not rely on Recents or clear unrelated history. No saved places, calls,
-or messages are created. The Apple Park case starts and ends one route.
+or messages are created. The round trip ends its preview. The Apple Park case ends guidance.
 
 Existing framework hooks capture screenshots, UI hierarchy, and available logs
 on failure. Discovery captures are local ignored files under

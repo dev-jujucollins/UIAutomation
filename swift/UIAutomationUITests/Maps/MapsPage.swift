@@ -301,29 +301,89 @@ struct MapsPage {
         return summary
     }
 
-    /// Start simulated guidance and require a maneuver and destination tray.
-    func startNavigation(to destination: String) throws -> String {
+    /// A manual origin previews the steps. Only My Location starts live guidance.
+    func openSteps(to destination: String) throws {
         try readyControl("StepsLabel-StepsLabel").tap()
         try readyControl(Self.navTray)
         let tray = try readyControl("DefaultLabel").label
         guard tray.hasPrefix("To \(destination),") else {
-            throw PageError("Maps is navigating somewhere else: \(tray)")
+            throw PageError("Maps steps have the wrong destination: \(tray)")
         }
         let maneuver = try readyControl("NavManeuverSignView").label
-        guard !maneuver.trimmingCharacters(in: .whitespaces).isEmpty else {
-            throw PageError("Maps guidance shows no maneuver")
+        guard !maneuver.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw PageError("Maps shows no maneuver")
         }
-        return maneuver
     }
 
-    /// End a test-started route through Maps' own End Route control.
+    private var stepList: XCUIElement {
+        app.collectionViews.matching(identifier: "RouteStepListCollectionView").firstMatch
+    }
+
+    private var endRouteButton: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@", "End Route")).firstMatch
+    }
+
+    private func expandTray() throws {
+        if !endRouteButton.isVisible { try readyControl("Card grabber").tap() }
+    }
+
+    /// Check the stops and instructions in one snapshot, without pinning street names or ETAs.
+    func requireStepDetails(_ expected: [String]) throws {
+        try expandTray()
+        try readyControl("route details") {
+            let details = app.buttons.matching(
+                NSPredicate(format: "identifier == %@ AND label == %@", "NavigationCell", "Details")
+            ).firstMatch
+            return details.isVisible ? details : nil
+        }.tap()
+        var stops: [String] = []
+        var counts: [Int] = []
+        try waitUntil(
+            timeout: Self.networkTimeout,
+            "Expected steps between \(expected), found \(stops) with maneuvers per leg \(counts)"
+        ) {
+            if try dismissKnownOnboarding() { return false }
+            guard stepList.isOnScreen, let list = try? stepList.snapshot() else { return false }
+            stops = []
+            counts = []
+            var maneuvers = 0
+            for cell in list.children where cell.elementType == .cell {
+                switch cell.identifier {
+                case "RouteStepWaypointCollectionCell":
+                    if !stops.isEmpty { counts.append(maneuvers) }
+                    stops.append(Self.text("PrimaryTextLabel", in: cell) ?? "")
+                    maneuvers = 0
+                case "RouteStepManeuverCollectionCell":
+                    if let instruction = Self.text("SecondaryTextLabel", in: cell),
+                       !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    {
+                        maneuvers += 1
+                    }
+                default: break
+                }
+            }
+            return stops == expected && counts.allSatisfy { $0 > 0 }
+        }
+    }
+
+    private static func text(_ identifier: String, in node: XCUIElementSnapshot) -> String? {
+        if node.elementType == .staticText && node.identifier == identifier { return node.label }
+        for child in node.children {
+            if let label = text(identifier, in: child) { return label }
+        }
+        return nil
+    }
+
+    /// Close Details, then end the preview or live route, even after a failed assertion.
     func endNavigation() throws {
+        if stepList.isOnScreen {
+            try readyControl("close").tap()
+            try readyControl(Self.navTray)
+        }
         guard app.visible(Self.navTray) != nil else { return }
-        try readyControl("Card grabber").tap()
+        try expandTray()
         try readyControl("End Route") {
-            let button = app.buttons.matching(NSPredicate(format: "label == %@", "End Route"))
-                .firstMatch
-            return button.isVisible ? button : nil
+            endRouteButton.isVisible ? endRouteButton : nil
         }.tap()
         try readyControl(Self.place)
     }
