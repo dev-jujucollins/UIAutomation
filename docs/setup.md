@@ -16,21 +16,24 @@ npm install -g appium
 appium driver install xcuitest
 ```
 
-Install simulator runtimes in Xcode Settings and create simulators in Device Hub or
-with `simctl`. The framework boots existing simulators; it does not create them or
-download Xcode, runtimes, Appium, or drivers. Any iPhone simulator on iOS 27 works (flows
-were last verified on iOS 27.2);
-the [Maps](maps-testing.md), [Messages](messages-testing.md), and
-[lifecycle](lifecycle-testing.md) guides describe optional dedicated simulators.
+Install iOS runtimes in Xcode Settings. Create a base iPhone simulator in
+Device Hub or with `simctl`. Serial runs boot an existing target. Parallel
+Python runs can create their own workers from that target.
+
+Use English UI. Both regular suites passed on iPhone 18 Pro with iOS 27.3
+on December 13, 2026. Earlier iOS 27.2 results are listed under
+[observed host configuration](#observed-host-configuration). On Xcode 27.2,
+the iPhone Duo simulator reported all elements as invisible. Use a standard
+iPhone for the documented flows.
 
 ## Choose a simulator
 
 ```bash
 uv run uiautomation devices
-uv run uiautomation devices --device "iPhone Air" --json
+uv run uiautomation devices --device "iPhone 18 Pro" --json
 ```
 
-Lists available iPhone simulators by runtime, marks the one a run would use, and says why.
+`devices` lists simulators by runtime and explains which one it would select.
 With no flags, the newest available iOS runtime with a standard iPhone wins,
 including betas. iPhone 18 Pro is preferred on that runtime. A booted older
 simulator does not take precedence. Use `--device "iPhone 18 Pro"` to follow
@@ -38,6 +41,77 @@ that model or `--os 27.2` to target a specific version. Pytest accepts the
 equivalent `--device-name` and `--platform-version` options. `devices` exits 1
 when no simulator matches. Explicitly named workers and custom devices remain
 available. The selector does not install runtimes or create a missing target.
+
+On the selected runtime the preference order is iPhone 18 Pro, iPhone 17 Pro,
+iPhone 16 Pro, then iPhone 15. Remaining ties use device name and UDID.
+The selector prefers standard iPhones over custom devices and iPhone Duo.
+Worker simulators require an explicit name. For scripts, print the selected ID
+with `uv run uiautomation devices --udid-only`.
+
+## Python options
+
+The table uses pytest spellings. The CLI also accepts `--device`, `--os`,
+`--diagnostics`, `--lifecycle` and `--maps-navigation`. The older
+`uiautomation run --suite NAME` form remains available for scripts.
+For Swift simulator IDs and test plans, see the [Swift guide](../swift/README.md).
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `--run-integration` | off | Enable device tests |
+| `--run-diagnostics` | off | Include diagnostic cases; device cases still need `--run-integration` |
+| `--run-lifecycle` | off | Enable owned-data journeys on an explicitly named simulator |
+| `--run-maps-navigation` | off | Start guidance in the Apple Park route case; requires an explicitly named simulator |
+| `--device-name` | auto | Exact simulator name; physical-device name when `--udid` is supplied |
+| `--platform-version` | auto | Exact simulator runtime; provide actual OS version for physical devices |
+| `--appium-server` | `http://localhost:4723` | Appium endpoint |
+| `--headless-simulator` | off | Skip opening Device Hub |
+| `--restart-simulator` | off | Restart simulator during session-level reset |
+| `--no-reset` | off | Enable Appium `noReset` and skip framework session-level reset |
+| `--skip-simulator-state-reset` | off | Skip framework session-level termination/privacy reset |
+| `--appearance` | unchanged | `light` or `dark` for the run; restored afterwards (simulator only) |
+| `--content-size` | unchanged | Dynamic Type size for the run; restored afterwards (simulator only) |
+| `-n` | serial | Parallel workers; each simulator worker gets its own simulator and ports |
+| `--artifacts-dir` | `artifacts` | Root for run artifacts |
+| `--udid` | unset | Physical device identifier; omit for simulator selection |
+| `--team-id` | unset | Signing team for physical-device WebDriverAgent |
+| `--timeout` | `120` | pytest-timeout limit in seconds; the test that starts the session gets 300 s more |
+
+### Direct pytest
+
+```bash
+uv run pytest
+uv run pytest tests/unit -n 2
+uv run pytest --run-integration -m smoke
+uv run pytest --run-integration -m "journey and not lifecycle and not maps_navigation" --headless-simulator
+uv run pytest --run-integration --run-diagnostics -m diagnostic
+uv run pytest --run-integration tests/integration/test_settings.py::TestSettingsNavigation::test_settings_app_launches
+```
+
+By default, pytest excludes integration tests and diagnostics. Use `-v` for
+full test IDs, `-q` for compact dots or `-o log_cli=true` for live logs.
+See [HTML and JUnit](reporting.md#html-and-junit) for local report options.
+
+## Physical devices
+
+Connect and trust the device, configure Xcode signing, and enable device development
+access as required by its OS. Find its identifier using Xcode or:
+
+```bash
+xcrun xctrace list devices
+```
+
+Use actual device values in place of these placeholders:
+
+```bash
+uv run pytest --run-integration -m "settings and smoke" \
+  --device-name "YOUR_DEVICE_NAME" --platform-version "YOUR_IOS_VERSION" \
+  --udid "YOUR_DEVICE_UDID" --team-id "YOUR_APPLE_TEAM_ID" --timeout=600
+```
+
+The first run builds and installs WebDriverAgent during session start and may require
+trusting its developer certificate. Tests marked `real_device` skip on simulators.
+Maps cases and Safari's local-page cases skip on physical devices; current Messages
+cases assume simulator seed data and are not a delivery-validation suite.
 
 ## Run in dark mode or at a large text size
 
@@ -289,3 +363,62 @@ When a crash dialog appears, preserve its `.ips` report from
 `~/Library/Logs/DiagnosticReports/` beside the run's Appium log. Compare the crash
 time with session startup and test actions before attributing it to a locator or
 data operation. A longer pytest timeout does not change the OS launch watchdog.
+
+## Writing tests
+
+Place device tests under `tests/integration/` and device-free tests under
+`tests/unit/`. Collection assigns `integration`/`unit` markers based on those
+paths. Add app and scope markers explicitly, as in this Settings smoke test.
+
+```python
+import pytest
+
+from uiautomation.pages.settings import SettingsHomePage
+
+
+@pytest.mark.settings
+@pytest.mark.smoke
+def test_settings_ready(settings_app: SettingsHomePage) -> None:
+    """Require visible, usable Settings home controls."""
+    settings_app.assert_home_visually_ready()
+```
+
+Available app fixtures are `settings_app`, `calendar_home`, `calendar_draft`,
+`messages_home`, `message_draft`, `maps_home`, `apple_park_maps`, `reminders_home`,
+`reminder_draft`, `safari_home`, `photos_library` and `files_home`.
+
+`lifecycle_simulator` guards saved-data tests. `fixture_site` serves the local
+Safari pages. `driver` exposes the raw Appium driver. `app_launcher` controls app
+lifecycle. `restored_wifi` restores radio state and skips on simulators. Mark
+hardware-specific tests with `@pytest.mark.real_device(reason="...")` so they skip
+before fixture setup.
+
+Import runtime modules as `uiautomation.*`. Inherit from `BasePage` to reuse waits and interactions.
+
+```python
+from uiautomation.pages.base_page import BasePage
+
+
+class MyAppPage(BasePage):
+    SAVE_BUTTON = (BasePage.By.ACCESSIBILITY_ID, "Save")
+    HEALTH_LOCATORS = ("SAVE_BUTTON",)  # Checked by `uiautomation locators`
+
+    def save(self) -> None:
+        """Tap the app's Save control."""
+        self.click(self.SAVE_BUTTON)
+```
+
+Prefer accessibility IDs, then iOS predicates or class chains. Use XPath only when
+needed. Wait for meaningful live controls and verify resulting state. Register
+cleanup before mutations. Answer system permission prompts through
+[`KNOWN_PROMPTS`](../src/uiautomation/pages/system_prompts.py). Unknown
+alerts fail the run. List only always-present controls in `HEALTH_LOCATORS`.
+Rows below the fold can be absent from the accessibility tree. Use visible
+controls for readiness checks and reserve full XML for diagnostics.
+
+For explicit captures use `page.get_page_source()` or `page.take_screenshot("debug.png")`.
+The locator helper writes XML under `debug_output/`.
+
+```bash
+uv run pytest --run-integration scripts/inspect_locators.py -v -k calendar --timeout=300
+```

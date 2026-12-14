@@ -379,7 +379,7 @@ def run_swift(
             body += f"HTML report attached as report.html. Local report: {root / 'report.html'}\n"
         else:
             body += "HTML attachment unavailable (the run could not be read).\n"
-        html_body = render_email_html(manifest, results, label)
+        html_body = render_email_html(manifest, results, label, attached=report is not None)
         (root / "email.txt").write_text(body, encoding="utf-8")
         (root / "email.html").write_text(html_body, encoding="utf-8")
         if email:

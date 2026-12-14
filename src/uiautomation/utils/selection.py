@@ -71,3 +71,29 @@ def apps_of_test(path: str | Path, name: str) -> set[str]:
     """
     words = Path(path).stem.split("_") + name.split("[", 1)[0].split("_")
     return {word for word in words if word in APPS}
+
+
+# Words that read wrong when only the first letter is capitalized.
+SPELLINGS = {"wda": "WDA", "wifi": "Wi-Fi", "cli": "CLI", "html": "HTML", "xcresult": "xcresult"}
+
+
+def describe(nodeid: str, path: str | None = None) -> tuple[str, str]:
+    """Turn a node ID into (area, title).
+
+    ``tests/integration/test_calendar_lifecycle.py::TestEvents::test_add_event[light]``
+    becomes ``("Calendar lifecycle", "add event (light)")``. ``path`` overrides the file
+    part, which pytest leaves empty for files outside the root directory.
+    """
+    # Parameters come last and may themselves contain "::" or brackets.
+    base, _, params = nodeid.partition("[")
+    node_path, *parts = base.split("::")
+    path = path or node_path
+    words = [SPELLINGS.get(word, word) for word in Path(path).stem.removeprefix("test_").split("_")]
+    area = " ".join(words)
+    area = area[:1].upper() + area[1:]
+    function = parts[-1] if parts else ""
+    title = function.removeprefix("test_").replace("_", " ")
+    if params:
+        values = [value for value in params.removesuffix("]").split("-") if value]
+        title += f" ({', '.join(values)})"
+    return area, title

@@ -126,7 +126,31 @@ def send_summary(
         smtp.send_message(message, from_addr=settings.sender, to_addrs=[settings.recipient])
 
 
-PYTEST_EVIDENCE = "Screenshots, page XML, crash reports, and Appium logs remain on the Mac."
+PYTEST_EVIDENCE = (
+    "The full pytest report, page XML, crash reports, and Appium logs remain on the Mac."
+)
+
+
+def summary_status(exit_code: int, manifest: dict[str, Any] | None) -> str:
+    """Use the same verdict for the subject, HTML summary and results page."""
+    status = {
+        0: "PASSED",
+        1: "FAILED",
+        2: "INTERRUPTED",
+        3: "INTERNAL ERROR",
+        4: "USAGE ERROR",
+        5: "NO TESTS",
+        130: "INTERRUPTED",
+    }.get(exit_code, "ERROR")
+    if manifest and manifest.get("infrastructure_error"):
+        return "ERROR"
+    if exit_code == 0:
+        summary = (manifest or {}).get("summary")
+        if not summary:
+            return "INCOMPLETE"
+        if summary.get("failed"):
+            return "FAILED"
+    return status
 
 
 def render_summary(
@@ -148,17 +172,7 @@ def render_summary(
         exit_label: How the exit status line is introduced; other runners override it.
         evidence: Closing line saying where failure evidence stays.
     """
-    status = {
-        0: "PASSED",
-        1: "FAILED",
-        2: "INTERRUPTED",
-        3: "INTERNAL ERROR",
-        4: "USAGE ERROR",
-        5: "NO TESTS",
-        130: "INTERRUPTED",
-    }.get(exit_code, "ERROR")
-    if manifest and manifest.get("infrastructure_error"):
-        status = "ERROR"
+    status = summary_status(exit_code, manifest)
     subject = f"[UIAutomation] {status} — {suite}"
     lines = [subject, f"{exit_label}: {exit_code}", f"Elapsed: {elapsed:.1f}s"]
     if manifest is None:

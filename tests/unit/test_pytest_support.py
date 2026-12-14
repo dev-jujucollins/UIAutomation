@@ -289,8 +289,26 @@ def test_radio(hardware): pass
 """)
     harness.runpytest_subprocess("-q").assert_outcomes(skipped=1)
     assert not (harness.path / "started").exists()
+    manifest = json.loads(next(harness.path.glob("artifacts/*/run.json")).read_text())
+    assert manifest["results"][0]["note"] == "Requires a physical iOS device."
     harness.runpytest_subprocess("--udid", "physical-id", "-q").assert_outcomes(passed=1)
     assert (harness.path / "started").exists()
+
+
+@pytest.mark.parametrize(
+    "marker, option", [("lifecycle", "--lifecycle"), ("maps_navigation", "--maps-navigation")]
+)
+def test_skip_notes_use_fixed_text_for_disabled_options(harness, marker, option):
+    harness.makepyfile(f"""
+import pytest
+@pytest.mark.{marker}
+def test_simulator_only():
+    pytest.skip("private detail")
+""")
+    harness.runpytest_subprocess("-q", "-o", f"markers={marker}").assert_outcomes(skipped=1)
+    manifest = json.loads(next(harness.path.glob("artifacts/*/run.json")).read_text())
+    skipped = next(row for row in manifest["results"] if row["outcome"] == "skipped")
+    assert skipped["note"] == f"Requires {option} on a named simulator."
 
 
 def test_html_report_links_artifacts_and_manifest_records_failure(harness) -> None:
@@ -318,6 +336,8 @@ def test_sample(driver): assert False, "intentional failure"
     assert manifest["target"]["platform_version"] == "27.0"
     assert "secret-id" not in manifest_path.read_text()
     assert manifest["results"][1]["artifacts"]
+    assert manifest["results"][1]["note"] == "AssertionError"
+    assert "intentional failure" not in manifest_path.read_text()
     html = (harness.path / "reports/tests.html").read_text()
     assert "../artifacts/" in html
     assert "screen.png" in html and "page.xml" in html and "failure.json" in html

@@ -211,6 +211,7 @@ class RunReport:
                 "phase": report.when,
                 "outcome": report.outcome,
                 "duration_seconds": round(report.duration, 6),
+                **({"note": report.result_note} if getattr(report, "result_note", None) else {}),
                 **(
                     {"operation_seconds": report.operation_seconds}
                     if getattr(report, "operation_seconds", None)

@@ -22,7 +22,8 @@ With UIAutomation or `uv` on your PATH, the script uses the same selection
 as `uv run uiautomation devices`. Omitting `--os` chooses the newest matching
 simulator, including installed betas. On an Xcode-only installation the script
 uses Xcode's `OS=latest` with the requested model or iPhone 18 Pro.
-Use `--os 27.2` for a specific version or `--udid` for a specific simulator.
+Use `--os 27.2` to pin a runtime. In Swift, `--udid` selects an exact
+simulator. In the Python device suite, `--udid` selects physical hardware.
 
 `xcodebuild` boots the simulator without a window; run `open -a Simulator` first to
 watch. Or open `UIAutomationSwift.xcodeproj` in Xcode, pick a test plan, and press Cmd+U.
@@ -38,10 +39,11 @@ uv run uiautomation swift --plan Smoke        # from the repo root: record witho
 The CLI prints one line per test, grouped by app, and keeps xcodebuild's full output in
 `xcodebuild.log` in the run folder (`--verbose` prints it as it runs).
 
-These go through the Python CLI, which runs the tests, reads Xcode's result bundle, and
-writes `run.json` and a self-contained `report.html` under `../artifacts/local-<id>/`.
-Email uses the same sender setup as the Python suite, and `uiautomation history` covers
-both suites. See [reporting](../docs/reporting.md#swift-xcuitest-runs).
+The CLI reads Xcode's result bundle and writes `<run-id>/run.json` and
+`report.html` in `artifacts/local-<id>/` at the repository root. Email and
+preview runs also save `email.html` and `email.txt`. The Python and Swift
+suites share the summary layout, sender setup, dashboard and run history.
+See [reporting](../docs/reporting.md#swift-xcuitest-runs).
 
 If simulator setup, process launch or result parsing fails, the CLI records
 `infrastructure_error` and an empty result list. The report and email flag an error
@@ -65,7 +67,8 @@ disposable simulator: the Photos test leaves its deleted photo in the passcode-l
 Recently Deleted album.
 
 ```bash
-xcrun simctl create "UIAutomation Swift Lifecycle" "iPhone 18 Pro" com.apple.CoreSimulator.SimRuntime.iOS-27-2
+# Only if you need a new simulator and have the iOS 27.3 runtime installed
+xcrun simctl create "UIAutomation Swift Lifecycle" "iPhone 18 Pro" com.apple.CoreSimulator.SimRuntime.iOS-27-3
 ./run-tests.sh --device "UIAutomation Swift Lifecycle" --lifecycle
 ```
 
@@ -101,7 +104,7 @@ The [CI guide](../docs/ci.md) covers the hosted build and scheduled device check
 | `simctl addmedia` | `HostAppHelper.importPhoto` (through the host app) |
 | Local `http.server` for Safari pages | `FixtureSite`, serving the same `tests/integration/fixtures/site` files |
 | Failure screenshot, page XML | An attached screenshot and accessibility hierarchy, plus Xcode's screen recording |
-| pytest-html report, email summary | `report.html` and email from `uiautomation swift` |
+| Local `pytest.html` and shared email report | Local `.xcresult` bundle and shared email report |
 | Unlabelled-control query | `performAccessibilityAudit(for: .sufficientElementDescription)` |
 
 ## Notes for maintainers
@@ -128,7 +131,6 @@ The [CI guide](../docs/ci.md) covers the hosted build and scheduled device check
 - **Physical-device Settings tests** (Wi-Fi, display, brightness, True Tone, Airplane
   Mode, search, Software Update) and Calendar's account-names test. They cannot be
   verified on a simulator.
-- **Some Python tooling around the tests**: `doctor`, automatic device selection,
-  parallel worker simulators, `rerun`, crash-report collection, `--appearance` and
-  `--content-size`. Run history and email reports do cover Swift runs. Xcode covers some
-  of the rest natively (`-parallel-testing-enabled`, `-test-iterations`).
+- **Python-only tools** include Appium `doctor` checks, parallel worker
+  simulators, `rerun`, crash-report collection, `--appearance` and `--content-size`.
+  Xcode provides its own parallel testing and iteration settings.

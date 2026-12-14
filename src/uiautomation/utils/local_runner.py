@@ -3,8 +3,10 @@
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
+from typing import Any
 from uuid import uuid4
 
 from uiautomation.utils.email_reporting import (
@@ -13,6 +15,8 @@ from uiautomation.utils.email_reporting import (
     render_summary,
     send_summary,
 )
+from uiautomation.utils.html_report import render_email_html, render_report
+from uiautomation.utils.python_report import python_report
 
 SUITES = {
     "unit": ["tests/unit"],
@@ -62,13 +66,27 @@ def filtered_preset(suite: str, markexpr: str) -> list[str]:
     return selection
 
 
-def _report_signature(path: Path) -> tuple[int, int, int] | None:
-    """Identify an existing report so failed startup cannot attach a stale file."""
-    try:
-        stat = path.stat()
-        return stat.st_ino, stat.st_mtime_ns, stat.st_size
-    except OSError:
-        return None
+def _email_report(
+    root: Path, suite: str, code: int, elapsed: float, manifest: dict[str, Any] | None
+) -> tuple[str, bytes | None]:
+    """Save only current, structured results for email. Keep raw pytest output local."""
+    report = python_report(suite, code, elapsed, manifest, root, MAX_HTML_BYTES)
+    attachment = None
+    if report.tests and report.manifest.get("summary"):
+        content = render_report(report).encode()
+        if len(content) > MAX_HTML_BYTES and any(test.screenshot for test in report.tests):
+            report = replace(
+                report, tests=[replace(test, screenshot=None) for test in report.tests]
+            )
+            content = render_report(report).encode()
+        try:
+            (root / "report.html").write_bytes(content)
+        except OSError:
+            print("Could not save report.html.", file=sys.stderr)
+        else:
+            if len(content) <= MAX_HTML_BYTES:
+                attachment = content
+    return render_email_html(report, attached=attachment is not None), attachment
 
 
 def run_suite(
@@ -87,17 +105,12 @@ def run_suite(
     """
     root = artifacts.resolve() / f"local-{uuid4().hex}"
     root.mkdir(parents=True)
-    report_path = root / "report.html"
     report_options: list[str] = []
     if email or preview:
-        # Honor the last explicit pytest-html destination, otherwise own a unique report.
-        for index, arg in enumerate(pytest_args):
-            if arg == "--html" and index + 1 < len(pytest_args):
-                report_path = Path(pytest_args[index + 1]).resolve()
-            elif arg.startswith("--html="):
-                report_path = Path(arg.split("=", 1)[1]).resolve()
-        report_options = ["--html", str(report_path), "--self-contained-html"]
-    previous_report = _report_signature(report_path)
+        # Leave any explicit pytest-html destination to pytest. It stays local.
+        if not any(arg == "--html" or arg.startswith("--html=") for arg in pytest_args):
+            report_options = ["--html", str(root / "pytest.html")]
+        report_options.append("--self-contained-html")
     command = [
         sys.executable,
         "-m",
@@ -131,34 +144,40 @@ def run_suite(
                 if isinstance(candidate, dict) and candidate.get("worker") is None:
                     manifest = candidate
                     break
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 continue
-        subject, body = render_summary(suite, code, elapsed, manifest)
-        html_report = None
-        if _report_signature(report_path) != previous_report:
-            try:
-                with report_path.open("rb") as report:
-                    content = report.read(MAX_HTML_BYTES + 1)
-                if content and len(content) <= MAX_HTML_BYTES:
-                    html_report = content
-            except OSError:
-                pass
+        try:
+            subject, body = render_summary(suite, code, elapsed, manifest)
+            html_body, html_report = _email_report(root, suite, code, elapsed, manifest)
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            # A damaged phase record must not suppress the exit-status email.
+            print("Invalid pytest manifest. Reporting exit status only.", file=sys.stderr)
+            subject, body = render_summary(suite, code, elapsed, None)
+            html_body, html_report = _email_report(root, suite, code, elapsed, None)
         body += f"Local run artifacts: {root}\n"
         if html_report is not None:
-            body += f"HTML report attached as report.html. Local report: {report_path}\n"
-            body += "Failure evidence links require the local artifact folder.\n"
+            body += f"HTML report attached as report.html. Local report: {root / 'report.html'}\n"
         else:
-            body += "HTML attachment unavailable (not generated, unreadable, or over 10 MB).\n"
+            body += (
+                "HTML attachment unavailable (no final results, write failure, or over 10 MB).\n"
+            )
             print(
                 "HTML report unavailable; email summary will have no attachment.", file=sys.stderr
             )
+        (root / "email.html").write_text(html_body, encoding="utf-8")
         (root / "email.txt").write_text(body, encoding="utf-8")
         if email:
-            send_summary(EmailSettings.load(email_config), subject, body, html_report=html_report)
+            send_summary(
+                EmailSettings.load(email_config),
+                subject,
+                body,
+                html_report=html_report,
+                html_body=html_body,
+            )
             delivery["status"] = "sent"
             print("Email summary sent.")
         else:
-            print(f"Email preview: {root / 'email.txt'}")
+            print(f"Email preview: {root / 'email.html'}")
     except Exception as error:
         # Exception messages can contain provider credentials or account data.
         delivery = {"status": "failed", "error_type": type(error).__name__}

@@ -9,6 +9,7 @@ import pytest
 
 from uiautomation.drivers.ios_driver import SystemApps
 from uiautomation.utils.failure_artifacts import TestTimeout, artifact_links, capture_failure
+from uiautomation.utils.html_report import MAX_EMBEDDED_SCREENSHOT_BYTES
 
 from .state import (
     ACTIVE_DRIVER,
@@ -21,8 +22,6 @@ from .state import (
 )
 from .timing import record_operations
 
-# Larger screenshots stay as links so emailed HTML reports fit the 10 MB attachment limit.
-MAX_EMBEDDED_SCREENSHOT_BYTES = 2 * 1024 * 1024
 OPERATIONS = pytest.StashKey[dict[str, float]]()
 
 
@@ -84,7 +83,19 @@ def pytest_runtest_makereport(item, call):
     if operations:
         report.operation_seconds = {k: round(v, 6) for k, v in operations.items()}
         operations.clear()
+    # Only send fixed descriptions and exception types, never arbitrary skip or error text.
+    if report.skipped:
+        if item.get_closest_marker("real_device") and not item.config.getoption("--udid"):
+            report.result_note = "Requires a physical iOS device."
+        elif item.get_closest_marker("lifecycle") and not item.config.getoption("--run-lifecycle"):
+            report.result_note = "Requires --lifecycle on a named simulator."
+        elif item.get_closest_marker("maps_navigation") and not item.config.getoption(
+            "--run-maps-navigation"
+        ):
+            report.result_note = "Requires --maps-navigation on a named simulator."
     if report.failed:
+        if call.excinfo:
+            report.result_note = call.excinfo.typename
         driver = item.funcargs.get("driver", item.stash.get(ACTIVE_DRIVER, None))
         driver_config = item.funcargs.get("driver_config")
         log_path = (

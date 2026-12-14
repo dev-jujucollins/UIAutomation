@@ -34,6 +34,7 @@ class Case:
     seconds: dict[str, float] = field(default_factory=dict)
     operations: dict[str, float] = field(default_factory=dict)
     failures: dict[str, list[str]] = field(default_factory=dict)
+    notes: dict[str, str] = field(default_factory=dict)
 
     @property
     def total(self) -> float:
@@ -63,22 +64,8 @@ def _duration(value: Any) -> float:
     return number
 
 
-def _read(path: Path) -> RecordedRun:
-    if path.is_symlink() or path.stat().st_size > MAX_MANIFEST_BYTES:
-        raise ValueError("Invalid manifest")
-    run = json.loads(path.read_text(encoding="utf-8"))
-    if (
-        not isinstance(run["finished_at"], str)
-        or not run["finished_at"]
-        or run.get("worker") is not None
-    ):
-        raise ValueError("Expected a finished controller")
-    if not isinstance(run["run_id"], str) or not run["run_id"]:
-        raise ValueError("Missing run id")
-    target = run["target"]
-    options = run.get("options") or {}
-    display = " / ".join(str(options[k]) for k in ("appearance", "content_size") if options.get(k))
-    results = run["results"]
+def collect_cases(results: list[dict[str, Any]]) -> dict[str, Case]:
+    """Combine pytest phases once per full node ID, including distinct parameter sets."""
     if not isinstance(results, list):
         raise ValueError("Expected phase records")
     tests = {k: Case(v) for k, v in combined_outcomes(results).items()}
@@ -95,6 +82,8 @@ def _read(path: Path) -> RecordedRun:
             continue
         test = tests[nodeid]
         test.seconds[phase] = test.seconds.get(phase, 0.0) + duration
+        if isinstance(note := result.get("note"), str):
+            test.notes[phase] = note
         if result["outcome"] == "failed":
             artifacts = result.get("artifacts")
             test.failures[phase] = (
@@ -103,6 +92,25 @@ def _read(path: Path) -> RecordedRun:
         for name, value in result.get("operation_seconds", {}).items():
             key = f"{phase} · {name}"
             test.operations[key] = test.operations.get(key, 0.0) + _duration(value)
+    return tests
+
+
+def _read(path: Path) -> RecordedRun:
+    if path.is_symlink() or path.stat().st_size > MAX_MANIFEST_BYTES:
+        raise ValueError("Invalid manifest")
+    run = json.loads(path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(run["finished_at"], str)
+        or not run["finished_at"]
+        or run.get("worker") is not None
+    ):
+        raise ValueError("Expected a finished controller")
+    if not isinstance(run["run_id"], str) or not run["run_id"]:
+        raise ValueError("Missing run id")
+    target = run["target"]
+    options = run.get("options") or {}
+    display = " / ".join(str(options[k]) for k in ("appearance", "content_size") if options.get(k))
+    tests = collect_cases(run["results"])
     issue = run.get("infrastructure_error")
     if not issue and not tests and run.get("exit_status"):
         issue = "no_results"

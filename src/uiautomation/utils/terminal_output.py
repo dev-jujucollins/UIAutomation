@@ -13,39 +13,15 @@ instead (``✓ Settings › wifi toggle reflects state  2.3s``).
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
+
+from .selection import describe as describe
 
 MARKS = {
     "passed": ("✓", {"green": True}),
     "failed": ("✗", {"red": True, "bold": True}),
     "skipped": ("–", {"yellow": True}),
 }
-# Words that read wrong when only the first letter is capitalized.
-SPELLINGS = {"wda": "WDA", "wifi": "Wi-Fi", "cli": "CLI", "html": "HTML", "xcresult": "xcresult"}
-
-
-def describe(nodeid: str, path: str | None = None) -> tuple[str, str]:
-    """Turn a node ID into (area, title).
-
-    ``tests/integration/test_calendar_lifecycle.py::TestEvents::test_add_event[light]``
-    becomes ``("Calendar lifecycle", "add event (light)")``. ``path`` overrides the file
-    part, which pytest leaves empty for files outside the root directory.
-    """
-    # Parameters come last and may themselves contain "::" or brackets.
-    base, _, params = nodeid.partition("[")
-    node_path, *parts = base.split("::")
-    path = path or node_path
-    words = [SPELLINGS.get(word, word) for word in Path(path).stem.removeprefix("test_").split("_")]
-    area = " ".join(words)
-    area = area[:1].upper() + area[1:]
-    function = parts[-1] if parts else ""
-    title = function.removeprefix("test_").replace("_", " ")
-    if params:
-        values = [value for value in params.removesuffix("]").split("-") if value]
-        title += f" ({', '.join(values)})"
-    return area, title
 
 
 def _shown(report: pytest.TestReport) -> bool:

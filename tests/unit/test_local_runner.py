@@ -59,10 +59,27 @@ def fake_pytest(command, **kwargs):
     manifest = root / "current"
     manifest.mkdir()
     (manifest / "run.json").write_text(
-        json.dumps({"run_id": "current", "worker": None, "summary": {"failed": 1}, "results": []})
+        json.dumps(
+            {
+                "run_id": "current",
+                "worker": None,
+                "summary": {"failed": 1},
+                "results": [
+                    {
+                        "nodeid": "tests/integration/test_maps.py::test_route_preview[secret]",
+                        "phase": "call",
+                        "outcome": "failed",
+                        "duration_seconds": 2,
+                        "note": "AssertionError",
+                    }
+                ],
+            }
+        )
     )
-    if "--html" in command:
-        Path(command[command.index("--html") + 1]).write_text("<html>Current report</html>")
+    for index, arg in enumerate(command):
+        if arg == "--html" or arg.startswith("--html="):
+            path = command[index + 1] if arg == "--html" else arg.split("=", 1)[1]
+            Path(path).write_text("<html>Current report</html>")
     return SimpleNamespace(returncode=1)
 
 
@@ -124,7 +141,12 @@ def test_preview_uses_current_report_and_never_sends(tmp_path: Path, monkeypatch
     body = next(tmp_path.glob("*/email.txt")).read_text()
     assert "Run: current" in body and "stale" not in body
     assert "HTML report attached" in body
-    assert next(tmp_path.glob("*/report.html")).read_text() == "<html>Current report</html>"
+    assert next(tmp_path.glob("*/pytest.html")).read_text() == "<html>Current report</html>"
+    report = next(tmp_path.glob("*/report.html")).read_text()
+    assert "Failures (1)" in report and "secret" not in report
+    html = next(tmp_path.glob("*/email.html")).read_text()
+    assert "Python · Unit" in html and "AssertionError during test execution" in html
+    assert "secret" not in html and "stale" not in html
     send.assert_not_called()
 
 
@@ -149,7 +171,9 @@ def test_successful_opt_in_sends_once(tmp_path: Path, monkeypatch) -> None:
     assert local_runner.run_suite("smoke", [], tmp_path, email=True) == 1
     send.assert_called_once()
     assert send.call_args.args[0] is settings
-    assert send.call_args.kwargs["html_report"] == b"<html>Current report</html>"
+    assert send.call_args.kwargs["html_report"] == next(tmp_path.glob("*/report.html")).read_bytes()
+    assert send.call_args.kwargs["html_body"] == next(tmp_path.glob("*/email.html")).read_text()
+    assert "Current report" not in send.call_args.kwargs["html_report"].decode()
     assert json.loads(next(tmp_path.glob("*/email-status.json")).read_text())["status"] == "sent"
 
 
@@ -188,10 +212,13 @@ def test_full_suite_cli_emails_report_without_marker_filter(tmp_path, monkeypatc
     assert "--run-maps-navigation" in command and "--run-diagnostics" in command
     send.assert_called_once()
     assert suite in send.call_args.args[1]
-    assert send.call_args.kwargs["html_report"] == b"<html>Current report</html>"
+    html = send.call_args.kwargs["html_body"]
+    assert f"Python · {suite.title()}" in html and "Maps › route preview" in html
+    assert "secret" not in html and "<strong>1</strong> failed" in html
+    assert b"Results by app" in send.call_args.kwargs["html_report"]
 
 
-def test_custom_html_destination_is_generated_and_attached(tmp_path, monkeypatch):
+def test_custom_html_destination_preserves_raw_details_locally(tmp_path, monkeypatch):
     report_path = tmp_path / "custom.html"
     run = MagicMock(side_effect=fake_pytest)
     monkeypatch.setattr(local_runner.subprocess, "run", run)
@@ -201,7 +228,8 @@ def test_custom_html_destination_is_generated_and_attached(tmp_path, monkeypatch
     assert local_runner.run_suite("unit", [f"--html={report_path}"], tmp_path, email=True) == 1
     assert "--self-contained-html" in run.call_args.args[0]
     assert report_path.read_text() == "<html>Current report</html>"
-    assert send.call_args.kwargs["html_report"] == report_path.read_bytes()
+    assert b"Current report" not in send.call_args.kwargs["html_report"]
+    assert b"Failures (1)" in send.call_args.kwargs["html_report"]
 
 
 @pytest.mark.parametrize("report_kind", ["missing", "stale", "oversized"])
@@ -225,6 +253,10 @@ def test_unavailable_report_sends_summary_without_stale_attachment(
     assert send.call_args.kwargs["html_report"] is None
     assert "HTML attachment unavailable" in send.call_args.args[2]
     assert "old report" not in send.call_args.args[2]
+    html = send.call_args.kwargs["html_body"]
+    assert "USAGE ERROR" in html and "Pytest exit status 4" in html
+    assert "Final counts unavailable" in html and "passed" not in html
+    assert "HTML attachment unavailable" in html and "attached report.html" not in html
 
 
 def test_explicit_selection_replaces_suite_paths(tmp_path, monkeypatch) -> None:
@@ -234,3 +266,24 @@ def test_explicit_selection_replaces_suite_paths(tmp_path, monkeypatch) -> None:
     command = run.call_args.args[0]
     assert command[3:5] == ["tests/a.py::t", "-q"]
     assert "smoke" not in command and "tests/integration" not in command
+
+
+def test_malformed_phase_still_emails_status_only(tmp_path, monkeypatch):
+    def run(command, **kwargs):
+        root = Path(command[command.index("--artifacts-dir") + 1])
+        folder = root / "current"
+        folder.mkdir()
+        (folder / "run.json").write_text(
+            '{"summary":{"passed":1},"results":[{"outcome":"passed"}]}'
+        )
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(local_runner.subprocess, "run", run)
+    monkeypatch.setattr(local_runner.EmailSettings, "load", lambda _: object())
+    send = MagicMock()
+    monkeypatch.setattr(local_runner, "send_summary", send)
+    assert local_runner.run_suite("all", [], tmp_path, email=True) == 0
+    send.assert_called_once()
+    assert "INCOMPLETE" in send.call_args.args[1]
+    assert send.call_args.kwargs["html_report"] is None
+    assert "Final counts unavailable" in send.call_args.kwargs["html_body"]

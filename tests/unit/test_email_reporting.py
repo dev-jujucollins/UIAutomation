@@ -202,3 +202,10 @@ def test_summary_names_a_simulator_problem() -> None:
     }
     _, body = render_summary("smoke", 1, 3.0, manifest)
     assert "Simulator problem: The Mac's simulator service failed." in body
+
+
+def test_zero_exit_does_not_hide_missing_results_or_recorded_failures():
+    subject, _ = render_summary("all", 0, 1, None)
+    assert "INCOMPLETE" in subject
+    subject, _ = render_summary("all", 0, 1, {"summary": {"failed": 1}})
+    assert "FAILED" in subject

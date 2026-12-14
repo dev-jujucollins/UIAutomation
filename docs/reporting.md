@@ -1,10 +1,11 @@
 # Run reports and failure evidence
 
-Every executed pytest session writes `artifacts/<run-id>/run.json`, even when
-all tests pass. `--artifacts-dir PATH` changes the root; collect-only runs do not
-write reports or probe native tools.
+Direct pytest runs save `artifacts/<run-id>/run.json`. Python CLI runs
+save `artifacts/local-<id>/<run-id>/run.json`, alongside any worker folders.
+Use `--artifacts-dir PATH` to change the parent directory. Collect-only runs
+skip manifest recording and native tool probes.
 
-The manifest records:
+## What the pytest manifest records
 
 - Repository commit, Python and package versions, and host operating system.
 - Working-tree dirty status (`null` when unavailable), including untracked files.
@@ -24,7 +25,9 @@ The manifest records:
   UDIDs, signing teams, provider credentials, unknown fields, and URLs are omitted.
 - Start/end timestamps, total elapsed seconds, exit status, and each test's
   setup/call/teardown outcome and duration. A teardown failure makes the combined
-  test outcome failed even if its assertion phase passed.
+  test outcome failed even if its assertion phase passed. Where available,
+  notes record the exception type or a predefined skip reason. Phase IDs can
+  contain parameter values even though the selection summary omits them.
 
 For parallel unit tests, the controller manifest (`worker: null`) includes all
 worker results. Worker manifests are also retained. Parallel simulator runs work the
@@ -50,16 +53,16 @@ uv run pytest --run-integration -m smoke \
   --junitxml=reports/simulator.xml
 ```
 
-On failure, each HTML result shows the screenshot inline and links to the available
-`screen.png`, `page.xml`, `appium.log`, and `failure.json`. Links are relative to the
-report, so the HTML and the artifact tree can move together. `--self-contained-html`
-embeds the screenshot itself (simulator screenshots are about 300 KB; ones over 2 MB stay
-links so emailed reports fit the 10 MB attachment limit); other evidence remains separate
-linked files.
+The local pytest report links to available evidence using relative paths.
+Keep the report and artifact tree together when moving them. With
+`--self-contained-html`, a failure screenshot up to 2 MB is embedded.
+Larger screenshots remain linked. The [email attachment](#opt-in-local-email)
+is a separate report.
 
-Every run, CLI or direct pytest, ends with a **Failure artifacts** section listing each
-failed test's `screen.png`, `page.xml`, and `failure.json` paths. Download/extract the complete CI
-bundle and open `reports/unit.html` or `reports/simulator.html` locally.
+When pytest captures failure evidence, the terminal's **Failure artifacts**
+section lists available `screen.png`, `page.xml` and `failure.json` paths.
+For CI, extract the complete bundle before opening `reports/unit.html` or
+`reports/simulator.html`.
 
 Failure capture runs independently for screenshots, XML, and logs. Missing
 evidence is recorded in `failure.json` instead of masking other captures. Setup
@@ -181,12 +184,16 @@ uv run uiautomation rerun
 uv run uiautomation rerun --timeout 600     # Options given now replace recorded ones
 ```
 
-Finds the most recently finished run under `--artifacts-dir` and runs only the tests that
-failed in any phase (setup, call, or teardown), by exact test ID. The recorded simulator,
-iOS version, timeout, and opt-in flags (`--run-lifecycle`, `--run-diagnostics`, ...) are
-reapplied, so a lifecycle failure reruns as a lifecycle test. Reruns are serial. Each rerun
-writes its own manifest, so repeating `rerun` narrows to what still fails. Manifests do not
-store device UDIDs: after a physical-device run, pass `--udid` and `--team-id` again.
+`rerun` selects failures from the latest finished Python controller run
+under `--artifacts-dir`. It ignores Swift runs and worker copies. A setup,
+call or teardown failure qualifies. Use `uv run uiautomation rerun maps`
+to narrow that selection to Maps.
+
+The runner restores recorded simulator, runtime, display, timeout and opt-in
+settings unless you override them. After a physical-device run, supply
+`--udid` and `--team-id` again. Reruns are serial by default. For eligible
+simulator runs, pass `-n 2` to use two workers. Each rerun writes a new
+manifest, so repeating the command selects any remaining failures.
 
 ### Flaky tests
 
@@ -206,13 +213,11 @@ flip). `--runs N` keeps only the most recently finished runs.
 uv run uiautomation locators
 ```
 
-Opens Settings, Calendar (home and editor), Messages (home and compose), Contacts, and Maps,
-then reports every locator listed in each page's `HEALTH_LOCATORS` that matches nothing.
-Run it after installing a new iOS runtime: one report names all renamed controls, instead of
-tests failing one at a time. The checks carry the `diagnostic` and `locators` markers, so
-regular suites skip them. List only controls that are always present once the page is
-ready; rows below the fold and state-dependent controls belong in normal tests.
-
+Checks all nine apps, including the Calendar editor and Messages composer.
+Each page reports entries in `HEALTH_LOCATORS` that match no controls.
+The checks carry the `diagnostic` and `locators` markers. Regular runs exclude
+them. Include only controls that are always present once the page is ready.
+Test rows below the fold and state-dependent controls in their usual flows.
 
 ## Accessibility labels
 
@@ -237,14 +242,16 @@ Run these commands from the repository root:
 # Normal run: no email configuration, credentials, or network access for reporting
 uv run uiautomation unit
 
-# Preview: generates report.html and email.txt without contacting an email service
+# Preview the HTML email and report without contacting an email service
 uv run uiautomation unit --email-preview
+uv run uiautomation all --email-preview
 
 # After configuring a sender: one summary per explicitly requested run
 uv run uiautomation smoke --email
 ```
 
-Suites are `unit`, `integration`, `all`, `smoke`, and `journey`. `integration`
+Email options work with `unit`, `integration`, `all`, `smoke`, `journey`,
+`locators`, `accessibility`, `snapshots` and `rerun`. The `integration` preset
 runs the full regular device selection, and `all` includes unit tests as well.
 Both enable integration execution without a marker filter. Diagnostics, saved-data
 lifecycle, and Maps guidance still need explicit opt-in flags; lifecycle and guidance
@@ -262,24 +269,28 @@ can override pytest selection. Put runner settings before `--`. Existing
 `uiautomation run --suite NAME` commands remain supported. Plain
 `uv run pytest` never sends these emails.
 
-Each invocation owns `artifacts/local-<id>/`, so email cannot pick up an older
-run's report. Messages include counts, failing test names and phases, elapsed
-time, target, and commit. Parameter values and tracebacks are omitted from the
-summary text. Each email or preview run also generates a self-contained pytest-html
-report at `artifacts/local-<id>/report.html`. Live delivery attaches it as
-`report.html`; no extra pytest flags are needed. An explicit `--html` path after
-`--` is honored, with self-contained assets enabled automatically. Only a report
-created or updated during this invocation can be attached.
+Python and Swift use the same HTML email layout. The summary shows the verdict,
+counts, duration, device and commit when available, and up to 20 failures.
+Setup, call and teardown count as one test. A failure in any phase wins.
+Python email and preview runs save these files in `artifacts/local-<id>/`.
 
-The attached report contains pytest details, including captured output and failure
-tracebacks. Screenshot, XML, crash, and Appium log files remain local; HTML evidence
-links work when the report is opened beside the corresponding artifact tree.
-Downloading the attachment alone does not include those files. The summary gives
-the local artifact path. Missing/unreadable reports or reports larger than 10 MB
-are explained in the summary and omitted, so reporting failures can still be emailed.
-If pytest fails before producing a manifest, the email reports its exit status
-without inventing test counts. Collection errors and interrupted runs may have
-incomplete summaries.
+| File | Contents |
+| --- | --- |
+| `email.html`, `email.txt` | HTML summary and plain-text fallback |
+| `report.html` | Standalone attachment with failures first, timings by app, unit tests and skipped cases |
+| `pytest.html` | Local pytest details, including tracebacks, captured output and evidence links |
+
+In `all`, expand **Unit tests** to inspect individual results. Failed unit tests
+also appear at the top. The emailed report omits parameter values and raw logs.
+It can include an exception type, common skip reasons and one failure screenshot
+per test (up to 2 MB each). Screenshots may contain app data. The runner drops
+screenshots if the report exceeds 10 MB and omits an attachment still over the limit.
+Page XML, crash reports and Appium logs stay local.
+
+An explicit `--html` path after `--` sets the destination of the self-contained
+pytest details. Only the styled report built from the current run is attached.
+If startup fails or final results are unavailable, the summary shows pytest's
+exit status without guessing counts or attaching an old report.
 
 ### Swift (XCUITest) runs
 
@@ -291,10 +302,11 @@ uv run uiautomation swift --plan Smoke --email-preview  # also write email.txt a
 uv run uiautomation swift RemindersTests --email        # send
 ```
 
-`swift/run-tests.sh --email` and `--email-preview` do the same thing; without either
-flag the script is a plain `xcodebuild` run and records nothing.
+`swift/run-tests.sh --email` and `--email-preview` delegate to the CLI.
+Without either flag, the script runs xcodebuild directly. Use `--result-bundle PATH`
+to keep an Xcode result bundle from a direct script run.
 
-Every `uiautomation swift` run saves, under `artifacts/local-<id>/`:
+Swift CLI runs use `artifacts/local-<id>/`. Logs and result bundles depend on how far Xcode got.
 
 | File | Contents |
 | --- | --- |
@@ -340,7 +352,7 @@ need a separate OAuth integration; this sender does not implement OAuth.
 Any supported sender can deliver to a Hotmail recipient.
 
 Email failures print a warning and save `email-status.json`, but retain pytest's
-exit status. The preview/summary is saved as `email.txt`. SMTP operations have
+exit status. Previews save `email.html` and `email.txt`. SMTP operations have
 timeouts, and delivery is not retried automatically because an ambiguous response
 could otherwise cause duplicate messages. No scheduler or email subscriptions
 are installed.
